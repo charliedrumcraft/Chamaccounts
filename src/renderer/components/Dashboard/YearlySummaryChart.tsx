@@ -72,6 +72,141 @@ function getPieColorForSegment(index: number, isSortie: boolean): string {
   return palette[index % palette.length];
 }
 
+type ChartElementBox = {
+  x?: number;
+  y?: number;
+  base?: number;
+  width?: number;
+  height?: number;
+  horizontal?: boolean;
+};
+
+type FrameRect = { left: number; top: number; right: number; bottom: number };
+
+function elementFrameRect(el: ChartElementBox, originX: number, originY: number): FrameRect | null {
+  if (typeof el.x !== 'number' || typeof el.y !== 'number') return null;
+  const width = el.width ?? 0;
+  const height = el.height ?? 0;
+  if (typeof el.base === 'number') {
+    if (el.horizontal) {
+      return {
+        left: originX + Math.min(el.x, el.base),
+        right: originX + Math.max(el.x, el.base),
+        top: originY + el.y - height / 2,
+        bottom: originY + el.y + height / 2,
+      };
+    }
+    return {
+      left: originX + el.x - width / 2,
+      right: originX + el.x + width / 2,
+      top: originY + Math.min(el.y, el.base),
+      bottom: originY + Math.max(el.y, el.base),
+    };
+  }
+  const pad = 8;
+  const halfW = Math.max(width / 2, pad);
+  const halfH = Math.max(height / 2, pad);
+  return {
+    left: originX + el.x - halfW,
+    right: originX + el.x + halfW,
+    top: originY + el.y - halfH,
+    bottom: originY + el.y + halfH,
+  };
+}
+
+function unionFrameRects(rects: FrameRect[]): FrameRect | null {
+  if (rects.length === 0) return null;
+  return rects.reduce((acc, rect) => ({
+    left: Math.min(acc.left, rect.left),
+    top: Math.min(acc.top, rect.top),
+    right: Math.max(acc.right, rect.right),
+    bottom: Math.max(acc.bottom, rect.bottom),
+  }));
+}
+
+function intersectionArea(a: FrameRect, b: FrameRect): number {
+  const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (width <= 0 || height <= 0) return 0;
+  return width * height;
+}
+
+/** Place le tooltip dans le cadre du graphe, de préférence sans couvrir la série survolée. */
+function placeTooltipInFrame(
+  el: HTMLElement,
+  anchorX: number,
+  anchorY: number,
+  avoid: FrameRect,
+): void {
+  const frame = el.parentElement;
+  if (!frame) return;
+  const margin = 8;
+  const gap = 10;
+  const boundsW = frame.clientWidth;
+  const boundsH = frame.clientHeight;
+
+  el.style.boxSizing = 'border-box';
+  el.style.maxWidth = `${Math.max(80, boundsW - margin * 2)}px`;
+  el.style.overflowWrap = 'break-word';
+  el.style.transform = 'none';
+  el.style.right = 'auto';
+  el.style.bottom = 'auto';
+  el.style.left = `${margin}px`;
+  el.style.top = `${margin}px`;
+
+  const tipW = el.offsetWidth;
+  const tipH = el.offsetHeight;
+  const maxLeft = Math.max(margin, boundsW - margin - tipW);
+  const maxTop = Math.max(margin, boundsH - margin - tipH);
+  const centerX = (avoid.left + avoid.right) / 2;
+  const above = { left: centerX - tipW / 2, top: avoid.top - gap - tipH };
+  const below = { left: centerX - tipW / 2, top: avoid.bottom + gap };
+  const right = { left: avoid.right + gap, top: anchorY - tipH / 2 };
+  const left = { left: avoid.left - gap - tipW, top: anchorY - tipH / 2 };
+  const sideFirstRight = boundsW - avoid.right >= avoid.left;
+  const candidates = [above, below, ...(sideFirstRight ? [right, left] : [left, right])];
+
+  const toRect = (box: { left: number; top: number }): FrameRect => ({
+    left: box.left,
+    top: box.top,
+    right: box.left + tipW,
+    bottom: box.top + tipH,
+  });
+  const inside = (rect: FrameRect) =>
+    rect.left >= margin - 0.5 &&
+    rect.top >= margin - 0.5 &&
+    rect.right <= boundsW - margin + 0.5 &&
+    rect.bottom <= boundsH - margin + 0.5;
+  const clamp = (box: { left: number; top: number }) => ({
+    left: Math.min(Math.max(margin, box.left), maxLeft),
+    top: Math.min(Math.max(margin, box.top), maxTop),
+  });
+
+  let chosen: { left: number; top: number } | null = null;
+  for (const candidate of candidates) {
+    const rect = toRect(candidate);
+    if (inside(rect) && intersectionArea(rect, avoid) === 0) {
+      chosen = candidate;
+      break;
+    }
+  }
+  if (!chosen) {
+    let bestScore = Infinity;
+    for (const candidate of candidates) {
+      const clamped = clamp(candidate);
+      const score = intersectionArea(toRect(clamped), avoid);
+      if (score < bestScore) {
+        bestScore = score;
+        chosen = clamped;
+        if (score === 0) break;
+      }
+    }
+  }
+  const finalBox = clamp(chosen ?? candidates[0]);
+  el.style.left = `${Math.round(finalBox.left)}px`;
+  el.style.top = `${Math.round(finalBox.top)}px`;
+}
+
 export interface YearlySummaryChartData {
   years: number[];
   totalSortiesByYear: Record<number, number>;
@@ -441,13 +576,19 @@ const YearlySummaryChart: React.FC<YearlySummaryChartProps> = ({
         tooltip: {
           enabled: false,
           external: (context: unknown) => {
-            const { tooltip } = context as {
+            const { chart, tooltip } = context as {
+              chart: { canvas: HTMLCanvasElement };
               tooltip: {
                 opacity: number;
-                dataPoints: Array<{ dataset: MixedDataset; dataIndex: number; parsed: { y: number } }>;
+                dataPoints: Array<{
+                  dataset: MixedDataset;
+                  dataIndex: number;
+                  parsed: { y: number };
+                  element?: ChartElementBox;
+                }>;
                 title?: string[];
-                x: number;
-                y: number;
+                caretX: number;
+                caretY: number;
               };
             };
             const el = tooltipRef.current;
@@ -539,7 +680,6 @@ const YearlySummaryChart: React.FC<YearlySummaryChartProps> = ({
             el.style.padding = '10px';
             el.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
             el.style.color = isDarkMode ? '#cbd5e1' : '#666';
-            el.style.opacity = '1';
             el.style.pointerEvents = 'auto';
             /** Reste dans la zone du graphe : hauteur max + défilement si beaucoup de séries */
             const tooltipMaxH = Math.min(320, Math.max(140, height - 32));
@@ -547,10 +687,25 @@ const YearlySummaryChart: React.FC<YearlySummaryChartProps> = ({
             el.style.overflowY = 'auto';
             el.style.overflowX = 'hidden';
 
-            const { x, y } = tooltip;
-            el.style.left = `${x}px`;
-            el.style.top = `${y}px`;
-            el.style.transform = 'translate(-50%, calc(-100% - 10px))';
+            const frame = el.parentElement;
+            const frameRect = frame?.getBoundingClientRect();
+            const canvasRect = chart.canvas.getBoundingClientRect();
+            const originX = frameRect ? canvasRect.left - frameRect.left : 0;
+            const originY = frameRect ? canvasRect.top - frameRect.top : 0;
+            const anchorX = originX + tooltip.caretX;
+            const anchorY = originY + tooltip.caretY;
+            const avoid = unionFrameRects(
+              tooltip.dataPoints
+                .map((point) => (point.element ? elementFrameRect(point.element, originX, originY) : null))
+                .filter((rect): rect is FrameRect => rect != null)
+            ) ?? {
+              left: anchorX - 8,
+              right: anchorX + 8,
+              top: anchorY - 8,
+              bottom: anchorY + 8,
+            };
+            placeTooltipInFrame(el, anchorX, anchorY, avoid);
+            el.style.opacity = '1';
           },
         },
       },

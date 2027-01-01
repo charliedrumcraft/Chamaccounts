@@ -8,6 +8,7 @@ export const ACCOUNT_CURRENCY: Record<string, string> = {
   N26FR: '€',
   N26DE: '€',
   REV_GBP: '£',
+  'REV GBP S': '£',
   REV_EUR: '€',
   REV_CHF: 'CHF',
   ADVZ: '€',

@@ -16,6 +16,7 @@ import {
   normalizeHeader,
   parseCsvLine,
   parseDateToTime,
+  type ColumnInferenceHints,
   type WizardStandardKey,
   WIZARD_STANDARD_KEYS,
   processImportRow,
@@ -48,6 +49,11 @@ import {
   type MappingWizardProfile,
 } from '@/shared/mappingWizardProfiles';
 import {
+  collectRecognisedAccountLabelsSet,
+  loadRecognisedAccountsFromStorage,
+} from '../constants/recognisedAccountsStorage';
+import {
+  loadAllRecognisedTypesFromStorage,
   loadRecognisedEntryTypesFromStorage,
   loadRecognisedOutputTypesFromStorage,
 } from '../constants/recognisedTypesStorage';
@@ -93,7 +99,58 @@ export type ImportWizardParseOptions = {
    * Les libellés de colonnes deviennent Col1… et le mapping standard est inféré sur toutes les lignes.
    */
   firstLineAsData?: boolean;
+  /**
+   * Libellés de comptes reconnus (nom + alias) pour booster le mapping ACCOUNT.
+   * Si omis, chargés depuis Paramètres au moment du parse.
+   */
+  knownAccountLabels?: string[];
+  /**
+   * Types d’entrée/sortie reconnus pour booster le mapping TYPE (catégorie).
+   * Si omis, chargés depuis Paramètres au moment du parse.
+   */
+  knownTypeLabels?: string[];
 };
+
+/** Convertit des libellés en Set lower-case pour l’inférence shared. */
+export function toLowerLabelSet(labels: Iterable<string> | undefined): Set<string> {
+  const s = new Set<string>();
+  if (!labels) return s;
+  for (const raw of labels) {
+    const t = String(raw ?? '').trim().toLowerCase();
+    if (t) s.add(t);
+  }
+  return s;
+}
+
+/**
+ * Fusionne les options de parse avec les listes reconnues Paramètres
+ * (sauf si known* déjà fournis explicitement).
+ */
+export function withRecognisedColumnHints(
+  base?: ImportWizardParseOptions
+): ImportWizardParseOptions {
+  const accounts =
+    base?.knownAccountLabels ??
+    Array.from(collectRecognisedAccountLabelsSet(loadRecognisedAccountsFromStorage()));
+  const types = base?.knownTypeLabels ?? loadAllRecognisedTypesFromStorage();
+  return {
+    ...base,
+    knownAccountLabels: accounts,
+    knownTypeLabels: types,
+  };
+}
+
+function columnHintsFromParseOptions(
+  parseOptions?: ImportWizardParseOptions
+): ColumnInferenceHints | undefined {
+  const accounts = toLowerLabelSet(parseOptions?.knownAccountLabels);
+  const types = toLowerLabelSet(parseOptions?.knownTypeLabels);
+  if (accounts.size === 0 && types.size === 0) return undefined;
+  return {
+    knownAccountLabels: accounts.size > 0 ? accounts : undefined,
+    knownTypeLabels: types.size > 0 ? types : undefined,
+  };
+}
 
 function parseFileForWizard(
   content: string,
@@ -128,7 +185,12 @@ function parseFileForWizard(
     headerLabels = Array.from({ length: colCount }, (_, i) => `Col${i + 1}`);
   }
 
-  const colToStandardName = inferColumnMappingFromDataLines(lines, delimiter, dataStartIndex);
+  const colToStandardName = inferColumnMappingFromDataLines(
+    lines,
+    delimiter,
+    dataStartIndex,
+    columnHintsFromParseOptions(parseOptions)
+  );
 
   let defaultCurrency: string | undefined;
   if (useFirstLineAsHeader) {
@@ -191,7 +253,12 @@ export function buildImportWizardModelFromClipboardText(
   const firstLine = content.split(/\r?\n/)[0] ?? '';
   const delim = detectDelimiterForWizardFirstLine(firstLine);
   const virtualName = `Presse-papiers_${Date.now()}.txt`;
-  const model = parseFileForWizard(content, virtualName, delim, parseOptions);
+  const model = parseFileForWizard(
+    content,
+    virtualName,
+    delim,
+    withRecognisedColumnHints(parseOptions)
+  );
   return model.rows.length > 0 ? model : null;
 }
 
@@ -205,7 +272,7 @@ export function peekCsvHeadersForMappingTraining(content: string): {
   if (!text) return null;
   const firstLine = text.split(/\r?\n/)[0] ?? '';
   const delim = detectDelimiterForWizardFirstLine(firstLine);
-  const model = parseFileForWizard(text, 'training.csv', delim);
+  const model = parseFileForWizard(text, 'training.csv', delim, withRecognisedColumnHints());
   if (model.columns.length === 0) return null;
   return {
     labels: model.columns.map((c) => c.label),
@@ -271,6 +338,7 @@ export async function loadImportWizardModel(
   const allColumns: ImportWizardColumn[] = [];
   const allRows: ImportWizardRawRow[] = [];
   let defaultCurrency: string | undefined;
+  const effectiveOpts = withRecognisedColumnHints(parseOptions);
 
   for (const file of csvFiles) {
     const relPath = transactionsImportFile(file);
@@ -278,7 +346,7 @@ export async function loadImportWizardModel(
     if (!read.success || read.data === undefined) continue;
     const firstLine = read.data.split(/\r?\n/)[0] ?? '';
     const delim = detectDelimiterForWizardFirstLine(firstLine);
-    const parsed = parseFileForWizard(read.data, file, delim, parseOptions);
+    const parsed = parseFileForWizard(read.data, file, delim, effectiveOpts);
     allColumns.push(...parsed.columns);
     allRows.push(...parsed.rows);
     if (!defaultCurrency && parsed.defaultCurrency) defaultCurrency = parsed.defaultCurrency;

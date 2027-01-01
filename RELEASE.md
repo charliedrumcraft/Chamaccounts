@@ -1,3 +1,40 @@
+# Chamaccounts v1.4.0
+
+Nouveau tableau de bord d’accueil (cockpit du mois), page Analyses dédiée aux graphiques, bilan comptable exportable en PDF, et filtres de colonnes sur les tableaux. Le module Soutien peut être masqué ; devises d’affichage, taux et regroupements Soutien sont enregistrés dans le profil.
+
+### Changements par rapport à v1.3.2
+- **Tableau de bord** : l’accueil `/` devient un cockpit du mois (sélecteur de mois, devise, KPI, situation budgétaire du mois et de l’année avec projection, état des comptes, points positifs / vigilance, dons si le module Soutien est actif)
+- **Checklist « Données du mois »** : sur le tableau de bord, suivi budget de l’année, solde au 1er, transactions, et dons si Soutien est actif ; chaque étape a un lien « Y aller »
+- **Analyses** : l’ancien tableau de bord graphique (soldes, mouvements, comparaison, tableaux, suivi annuel) est à `/analyses` ; `/dashboard` redirige toujours vers l’accueil
+- **Navigation** : menu regroupé (Profil / Tableau de bord, données, comptabilité, Bilan PDF) ; Soutien disparaît du menu si le module est désactivé
+- **Bilan PDF** : nouvelle page — aperçu budget vs réel et état des comptes (1er janvier → 1er du mois en cours, ou 1er janvier suivant si l’année est révolue), option « Masquer les lignes à 0 », export PDF A4
+- **Budget annuel** : dans le suivi, case « Masquer les lignes à 0 » pour le détail par ligne
+- **Filtres de colonnes** : filtres multi-valeurs façon tableur (recherche, tout sélectionner, vides, tri A→Z / Z→A) sur Tableau des transactions, Soldes des comptes, tableau des dons Soutien, tableaux Analyses et aperçu des transactions Support
+- **Tableau des transactions** : le bouton du dernier import filtre le tableau sur ces lignes ; la suppression se fait ensuite via la case de masse
+- **Soutien** : page en deux zones (saisie / analyse) ; un seul tableau « Tous les dons » avec plage de dates mémorisée ; totaux par titre et par projet alignés sur cette plage et la recherche ; un même projet peut figurer dans plusieurs sous-totaux
+- **Profil — Soutien / dons** : activer ou masquer tout le module (données conservées) ; option d’afficher ou non les transactions bancaires typées Support sur la page Soutien ; aperçu lecture seule de ces lignes
+- **Devises d’affichage** : un sélecteur unique par page (Analyses, comptabilité mensuelle, accueil, Soutien, bilan) ; sur Analyses, il remplace les devises d’axe distinctes par bloc
+- **Persistance profil** : taux de change, devises d’affichage, sous-totaux projets Soutien et regroupements de titres enregistrés dans `AppState/*.json` (migration depuis le snapshot navigateur)
+- **Import — mapping** : wizards transactions / soutien s’appuient sur les comptes (noms + alias) et types reconnus ; la colonne TYPE n’est auto-mappée que si les valeurs correspondent aux types du profil
+- **Import soldes** : « Auto » infère DATE et comptes d’après les noms et alias des données reconnues
+- **Compte Revolut épargne GBP** : « Revolut GBP Savings » / « REV GBP Savings » se résolvent vers le compte distinct `REV GBP S`
+- **Plage de dates** : boutons précédent/suivant pour décaler la plage d’un mois, sur Analyses et Soutien
+- **Comptabilité mensuelle** : devise d’affichage valable pour toute la page ; types sans budget et sans réalisé masqués ; barre d’outils du tableau collante
+- **Visite guidée** : étape Analyses ajoutée ; étape Soutien omise si le module est désactivé
+
+### Installation
+
+| Plateforme | Fichier |
+|------------|---------|
+| Windows 10/11 (64-bit) | `Chamaccounts-1.4.0-win-x64.exe` |
+| macOS Intel | `Chamaccounts-1.4.0-mac-x64.dmg` / `.zip` |
+| macOS Apple Silicon | `Chamaccounts-1.4.0-mac-arm64.dmg` / `.zip` |
+| Linux (AppImage) | `Chamaccounts-1.4.0-linux-x64.AppImage` |
+
+[Télécharger v1.4.0](https://github.com/charliedrumcraft/Chamaccounts/releases/tag/v1.4.0)
+
+---
+
 # Chamaccounts v1.3.2
 
 Wizard d’import transactions : exceptions pour importer des lignes détectées comme doublons (fausses détections).

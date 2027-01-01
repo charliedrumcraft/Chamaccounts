@@ -17,18 +17,36 @@
     "activate": "Activate",
     "edit": "Edit",
     "cancel": "Cancel",
+    "close": "Close",
     "defaultProfileName": "Profile"
   },
   "helpInfo": {
     "gotIt": "Got it",
     "close": "Close"
   },
+  "columnValueFilter": {
+    "openTitle": "Filter column values",
+    "openAria": "Filter column {{column}}",
+    "dialogAria": "Value filters — {{column}}",
+    "sortAsc": "Sort A → Z",
+    "sortDesc": "Sort Z → A",
+    "searchPlaceholder": "Search…",
+    "searchAria": "Search values",
+    "selectAll": "(Select All)",
+    "blank": "(Blanks)",
+    "noValues": "No values",
+    "autoApply": "Auto Apply",
+    "apply": "Apply",
+    "clear": "Clear"
+  },
   "nav": {
     "dashboard": "Dashboard",
+    "analyses": "Analyses",
     "transactions": "Transactions table",
     "accountBalance": "Account balances",
     "monthlyAccounting": "Monthly accounting",
     "annualBudget": "Annual budget",
+    "financialStatement": "Statement PDF",
     "support": "Support",
     "settings": "Settings",
     "profile": "Profile",
@@ -38,6 +56,114 @@
     "activeProfile": "Active profile",
     "profileNotConfigured": "Profile not configured",
     "version": "Version {{version}}"
+  },
+  "homeDashboard": {
+    "monthLabel": "{{month}}",
+    "monthPicker": {
+      "label": "Displayed month",
+      "prev": "Previous month",
+      "next": "Next month",
+      "current": "Current month"
+    },
+    "openAnalyses": "Open Analyses",
+    "openMonthly": "Monthly accounting",
+    "kpis": {
+      "entries": "Income",
+      "exits": "Expenses",
+      "net": "Net balance",
+      "donations": "Donations"
+    },
+    "budget": {
+      "title": "Monthly budget situation",
+      "noBudget": "No budget defined for {{year}}.",
+      "defineCta": "Define budget",
+      "expenseUsed": "Expenses {{pct}}% of monthly budget",
+      "incomeReached": "Income {{pct}}% of target",
+      "expenseTotal": "Expenses",
+      "incomeTotal": "Income",
+      "vsBudget": "vs monthly budget",
+      "monthlyBudget": "Monthly budget"
+    },
+    "annual": {
+      "title": "Annual budget situation",
+      "openBudget": "Annual budget",
+      "noBudget": "No budget defined for {{year}}.",
+      "defineCta": "Define budget",
+      "yearBudget": "Budget {{year}}",
+      "incomeBudget": "Income budget",
+      "expenseBudget": "Expense budget",
+      "ytd": "YTD actual",
+      "projected": "Year-end projection",
+      "pace": "Expected pace {{pct}}%",
+      "chartTitleExpenses": "Expense projection",
+      "chartTitleIncome": "Income projection",
+      "legendActual": "Actual",
+      "legendBudget": "Budget (pace)",
+      "legendProjection": "Projection",
+      "expenseOver": "Expense projection: {{amount}} over budget",
+      "expenseUnder": "Expense projection: {{amount}} under budget",
+      "expenseOnTrack": "Expense projection on track with budget",
+      "incomeOver": "Income projection: {{amount}} above target",
+      "incomeUnder": "Income projection: {{amount}} below target",
+      "incomeOnTrack": "Income projection on track with target"
+    },
+    "accounts": {
+      "title": "Account status",
+      "subtitle": "Balances as of the 1st of the month",
+      "empty": "No balances on the 1st of the month.",
+      "total": "Total",
+      "compareLabel": "Compare to",
+      "compare": {
+        "prevMonth": "Previous month",
+        "jan1": "1 January {{year}}",
+        "threeMonths": "3 months ago"
+      },
+      "delta": {
+        "prevMonth": "vs prev. month",
+        "jan1": "vs 1 Jan",
+        "threeMonths": "vs −3 months"
+      },
+      "compareMissing": "No reference balance for this comparison.",
+      "openBalances": "Balances"
+    },
+    "positives": {
+      "title": "Positive points",
+      "empty": "No notable savings this month yet.",
+      "underPace": "{{type}}: {{remaining}} under budget pace",
+      "underBudget": "{{type}}: {{remaining}} left of {{budget}}",
+      "incomeAhead": "{{type}}: {{actual}} (target {{budget}})"
+    },
+    "vigilance": {
+      "title": "Watch points",
+      "empty": "No major overruns or risks detected.",
+      "overBudget": "{{type}}: {{over}} over budget ({{actual}} / {{budget}})",
+      "aheadPace": "{{type}}: {{pct}}% of budget used with {{elapsed}}% of the month elapsed",
+      "incomeBehind": "{{type}}: {{pct}}% of target with {{elapsed}}% of the month elapsed"
+    },
+    "donations": {
+      "title": "Donations collected",
+      "empty": "No donations recorded this month.",
+      "total": "Month total",
+      "byTitle": "Top titles",
+      "addCta": "Add donations"
+    },
+    "checklist": {
+      "title": "Month data",
+      "subtitle": "{{done}} of {{total}} — suggested order, complete in any order",
+      "go": "Go",
+      "steps": {
+        "budget": "Define this year’s budget",
+        "openingBalance": "Enter opening balance (1st of month)",
+        "transactions": "Add transactions",
+        "donations": "Add donations"
+      },
+      "hints": {
+        "budget": "Fill forecasts in Annual budget for the current year.",
+        "openingBalance": "Import or enter balances as of the 1st of this month.",
+        "transactions": "Import or enter this month’s movements.",
+        "donations": "Record this month’s donations in Support."
+      }
+    }
   },
   "gettingStarted": {
     "title": "Getting started",
@@ -66,6 +192,35 @@
   },
   "profileSettings": {
     "title": "Profile",
+    "supportModule": {
+      "title": "Support / donations",
+      "description": "The Support module tracks donations (Support_data.csv). You can turn it on or hide it entirely. Bank transactions typed “Support” can also appear on the Support page — the second setting below controls that display only. Support_data.csv is never deleted.",
+      "toggleLabel": "Use the Support / donations module",
+      "toggleHint": "Off: navigation, dashboard, and checklist hide Support. Turn it back on to restore your data in the UI.",
+      "statusOn": "Module on",
+      "statusOff": "Module off — features hidden (data kept)",
+      "bridge": {
+        "title": "Support-type transactions",
+        "description": "Bank transactions typed “Support” can appear on the Support page with donations. Choose whether to include them (display only).",
+        "toggleLabel": "Show Support transactions on the Support page",
+        "toggleHint": "On: they appear with donations. Off: the Support page ignores them.",
+        "previewCta": "Preview the transactions involved",
+        "statusOn": "Included on the Support page",
+        "statusOff": "Ignored on the Support page"
+      },
+      "preview": {
+        "title": "Preview — Support-type transactions",
+        "description": "Read-only: bank transactions typed Support that this display would show on the Support page. Filter on “Ignored” among other columns.",
+        "colIgnored": "Ignored",
+        "ignoredYes": "Yes",
+        "ignoredNo": "No",
+        "rowCount": "{{shown}} shown / {{total}}",
+        "clearFilters": "Clear filters",
+        "empty": "No Support-type transactions yet.",
+        "noMatch": "No rows match the filters.",
+        "loadFailed": "Could not load the preview."
+      }
+    },
     "mappingProfiles": {
       "title": "Train the mapping wizard",
       "description": "Save the shape of your bank CSVs (headers → DATE, TITLE, AMOUNT…). On a later import with the same headers, the mapping wizard reapplies this profile automatically.",
@@ -503,10 +658,11 @@
       "editCell": "Edit {{header}}",
       "computedCell": "{{header}} (computed)",
       "computedTitle": "Computed from AMOUNT and CURRENCY (Settings rates)",
-      "deleteLastImport": "Delete rows from last import",
-      "deleteLastImportTitle": "Marks for deletion the rows added by the last successful wizard import",
-      "deleteLastImportNone": "No last import remembered.",
-      "deleteLastImportMarked": "{{count}} row(s) from the last import marked for deletion."
+      "showLastImport": "Show rows from last import",
+      "showLastImportClear": "Show all rows",
+      "showLastImportTitle": "Filters the table to rows added by the last successful wizard import. Then use the bulk checkbox to mark them for deletion.",
+      "showLastImportNone": "No last import remembered.",
+      "showLastImportFiltered": "{{count}} row(s) from the last import shown."
     },
     "refresh": {
       "button": "Refresh src_transaction_data.csv",
@@ -525,9 +681,11 @@
       "search": "Search",
       "searchPlaceholder": "Search…",
       "clear": "Clear",
+      "clearValueFilters": "Clear column filters",
       "rowCount": "{{filtered}} / {{total}} rows",
       "resetWidths": "Reset column widths"
     },
+
     "table": {
       "deleteColumn": "Delete",
       "deleteRow": "Delete row",
@@ -538,6 +696,7 @@
       "sortDesc": "Descending",
       "footerRows": "{{count}} rows",
       "footerAnomaliesOnly": " (anomalies only, {{sorted}} after sort/filter)",
+      "footerLastImportOnly": " (last import only, {{sorted}} after sort/filter)",
       "footerFiltered": " (filtered from {{total}} total)"
     },
     "loadFailed": "Error loading data.",
@@ -600,10 +759,10 @@
       "skipDuplicatesNone": "No date duplicates detected",
       "skipDuplicatesHint": "Check to skip all dates already present in src_account_balance.csv; uncheck to restore them",
       "columnMappingTitle": "Source column mapping",
-      "columnMappingHint": "“Auto” = from the header label. Number = position in the file; on the right, value preview.",
+      "columnMappingHint": "“Auto” = from the header label (recognised account names and aliases). Number = position in the file; on the right, value preview.",
       "sourceFile": "Source file: {{name}}",
       "mapColumnAria": "Column target {{n}}",
-      "autoOption": "Auto (label: {{label}})",
+      "autoOption": "Auto ({{inferred}})",
       "ignoreOption": "Ignore",
       "skipAllAria": "Skip all or restore all rows",
       "skipCol": "Skip",
@@ -679,7 +838,7 @@
       "tables": {
         "title": "Tables and filters",
         "p1": "Lists the underlying transactions for the selected period, with filters on title, type and account (several lines combined with OR).",
-        "p2": "You can also show summary tables by income/expense type and by account, and limit the height of the transactions table.",
+        "p2": "You can also show summary tables by income/expense type and by account, a sums-by-title table (toggle in settings), and limit the height of the transactions table.",
         "p3": "The date range can sync with Balance evolution and/or Movements tracking so all blocks stay aligned."
       },
       "yearly": {
@@ -724,6 +883,7 @@
       "showPieCharts": "Show pie charts",
       "showTablesByType": "Show income/expense tables by Type",
       "showTablesByAccount": "Show income/expense tables by account",
+      "showSumsByTitle": "Show sums by title",
       "tablesByTypeHeight": "Tables by Type height",
       "transactionsTableMaxHeight": "Max. transactions table height",
       "rangeSync": "Range synchronization",
@@ -747,7 +907,10 @@
       "fullYears": "Full years (Jan 1 – Dec 31)",
       "shiftYearGroup": "Shift the range by one year",
       "previousYear": "Previous year",
-      "nextYear": "Next year"
+      "nextYear": "Next year",
+      "shiftMonthGroup": "Shift the range by one month",
+      "previousMonth": "Previous month",
+      "nextMonth": "Next month"
     },
     "balanceCard": {
       "start": "Start:",
@@ -787,12 +950,17 @@
       "includeRowAria": "Include transaction {{index}} in the totals by type and account",
       "transactionsShown_one": "{{count}} transaction displayed",
       "transactionsShown_other": "{{count}} transactions displayed",
+      "transactionsShownFiltered": "{{filtered}} / {{total}} transactions displayed",
+      "clearValueFilters": "Clear column filters",
       "selectionTotals_one": "· Type / account totals: {{count}} selected row",
       "selectionTotals_other": "· Type / account totals: {{count}} selected rows",
       "noTransactions": "No transactions for the selected filters.",
       "typesEntries": "Types — income",
       "typesExits": "Types — expenses",
       "accountSummary": "Summary by account",
+      "sumsByTitle": "Sums by title",
+      "noSumsByTitle": "No sums by title for the selected filters.",
+      "untitledTitle": "(Untitled)",
       "selectedRowsOnly": "The amounts below only include the rows checked in the table.",
       "totalEntriesLabel": "Total income: ",
       "totalExitsLabel": "Total expenses: ",
@@ -949,6 +1117,43 @@
       "save": "Error while saving."
     }
   },
+  "financialStatement": {
+    "title": "Financial statement",
+    "subtitle": "On-demand preview and A4 PDF export (budget vs actual + account balances).",
+    "year": "Year",
+    "currency": "Export currency",
+    "hideZeroRows": "Hide zero rows",
+    "exportPdf": "Export A4 PDF",
+    "exporting": "Exporting…",
+    "exportSuccess": "PDF saved.",
+    "exportSuccessPath": "PDF saved: {{path}}",
+    "loading": "Loading statement…",
+    "bilanPreviewTitle": "Budget vs actual",
+    "bilanPreviewSubtitle": "Current financial position against {{year}} budget lines",
+    "accountsPreviewTitle": "Account balances",
+    "accountsPreviewSubtitleInProgress": "Balances at {{start}} (year start) compared with {{end}} (1st of the current month)",
+    "accountsPreviewSubtitleYearEnd": "Balances at {{start}} (start of {{year}}) compared with {{end}} (1 January {{nextYear}}, year end)",
+    "errors": {
+      "noSourceData": "No transaction data for this year.",
+      "loadFailed": "Failed to load the statement.",
+      "exportUnavailable": "PDF export is unavailable in this environment.",
+      "exportFailed": "PDF export failed."
+    },
+    "pdf": {
+      "title": "Financial statement",
+      "subtitle": "Year {{year}} — budget vs current position",
+      "generatedAt": "Generated on",
+      "bilanTitle": "Budget statement",
+      "accountsTitle": "Account balances",
+      "accountsSubtitleInProgress": "Comparison {{start}} (year start) → {{end}} (1st of the current month)",
+      "accountsSubtitleYearEnd": "Comparison {{start}} (year start) → {{end}} (following 1 January, year end)",
+      "account": "Account",
+      "total": "Total",
+      "noBilan": "No balance sheet for this year. Set it up under Annual budget.",
+      "noAccounts": "No account balances available for these dates.",
+      "dateMissing": "date unavailable"
+    }
+  },
   "annualBudget": {
     "year": "Year",
     "yearLabel": "Year {{year}}",
@@ -972,6 +1177,7 @@
       "consumed": "Used",
       "line": "Line / category",
       "showBreakdown": "Breakdown by balance-sheet line",
+      "hideZeroRows": "Hide zero rows",
       "broughtForward": "brought forward",
       "loading": "Loading budget tracking…"
     },
@@ -1114,11 +1320,10 @@
     "batchRowError": "Error on a row in the batch.",
     "rowNotEditable": "Row not found or not editable.",
     "confirmDelete": "Delete this manually entered row? This action is saved to the file.",
-    "intro_one": "{{count}} row in total (Support type). For rows coming from the “{{fileValue}}” file, the Ignore button excludes the row from title totals and yearly sums (reversible). The summaries by label (TITLE) and by project (PROJET) are above the yearly blocks; each block expands or collapses on click. The global search also filters these summaries. Years are in ascending order.",
-    "intro_other": "{{count}} rows in total (Support type). For rows coming from the “{{fileValue}}” file, the Ignore button excludes the row from title totals and yearly sums (reversible). The summaries by label (TITLE) and by project (PROJET) are above the yearly blocks; each block expands or collapses on click. The global search also filters these summaries. Years are in ascending order.",
+    "intro_one": "{{count}} row in total (Support type). For rows coming from the “{{fileValue}}” file, the Ignore button excludes the row from totals (reversible). The summaries by label (TITLE) and by project (PROJET) follow the same date range and search as the table.",
+    "intro_other": "{{count}} rows in total (Support type). For rows coming from the “{{fileValue}}” file, the Ignore button excludes the row from totals (reversible). The summaries by label (TITLE) and by project (PROJET) follow the same date range and search as the table.",
     "noSupportRows": "No Support rows.",
-    "afterGlobalSearch_one": "{{count}} row after global search (excluding ignored)",
-    "afterGlobalSearch_other": "{{count}} rows after global search (excluding ignored)",
+    "afterFiltersSuffix": " · filters active",
     "countedInSummary_one": "{{count}} row counted in this summary",
     "countedInSummary_other": "{{count}} rows counted in this summary",
     "ignoredSuffix_one": " · {{count}} ignored",
@@ -1128,6 +1333,14 @@
     "applyToTable": "Apply to the table",
     "outsideCurrentFilter": "— outside current filter",
     "grandTotal": "Grand total",
+    "zones": {
+      "entryBadge": "Entry",
+      "entryTitle": "Import and data entry",
+      "entryAria": "Support data import and entry area",
+      "vizBadge": "Analysis",
+      "vizTitle": "Visualization and totals",
+      "vizAria": "Support visualization and summary area"
+    },
     "importModule": {
       "open": "Open the import module for Support_data.csv",
       "close": "Close the import module for Support_data.csv",
@@ -1162,11 +1375,11 @@
       "currency": "Currency: EUR, GBP or CHF.",
       "missingColumns": "DATE, TITLE, AMOUNT or CURRENCY columns missing from the file."
     },
-    "globalSearch": {
-      "label": "Global search",
-      "placeholder": "All columns, all years…",
-      "hint": "Applies to every table at once (all visible columns). As long as this field is not empty, the per-table filters below are ignored."
+    "table": {
+      "title": "All donations",
+      "regionAria": "Filtered donations table"
     },
+
     "missing": {
       "titleAmountAll": "TITLE, AMOUNT and AMOUNT GBP columns not found — summary unavailable.",
       "titleOnly": "TITLE column not found — summary by title unavailable.",
@@ -1189,13 +1402,17 @@
       "none": "No groups",
       "groupCount_one": "{{count}} group",
       "groupCount_other": "{{count}} groups",
-      "help": "Add several TITLE labels together under one displayed name. The proposed labels match the current summary (global search included). A label can only appear in one group; selecting it in a group removes it from the others.",
+      "help": "Add several TITLE labels together under one displayed name. The proposed labels match the current summary (date range and search filters included). A label can only appear in one group; selecting it in a group removes it from the others.",
       "nameLabel": "Combined label name",
       "namePlaceholder": "e.g. Recurring donations (total)",
       "labelsToSum": "Labels to add up (checkboxes)",
       "noLabels": "No labels available.",
-      "add": "Add a grouping"
+      "add": "Add a grouping",
+      "showCombinedOnly": "Show combined titles only",
+      "showCombinedOnlyDisabled": "Available when groupings are applied to the table",
+      "filterLabel": "Σ {{label}}"
     },
+
     "projectTotals": {
       "title": "Sums by project",
       "regionAria": "Sums by project",
@@ -1210,37 +1427,24 @@
       "none": "No subtotals",
       "count_one": "{{count}} subtotal",
       "count_other": "{{count}} subtotals",
-      "help": "Add several projects together under one displayed name to get a subtotal. The proposed projects match the current summary (global search included). A project can only appear in one subtotal; selecting it in a subtotal removes it from the others. Project rows stay visible; subtotals appear just before the grand total.",
+      "help": "Add several projects together under one displayed name to get a subtotal. The proposed projects match the current summary (date range and search filters included). The same project can appear in several subtotals. Project rows stay visible; subtotals appear just before the grand total.",
       "nameLabel": "Subtotal name",
       "namePlaceholder": "e.g. Europe projects (subtotal)",
       "projectsToSum": "Projects to add up (checkboxes)",
       "noProjects": "No projects available.",
-      "add": "Add a subtotal"
-    },
-    "year": {
-      "allTransactions": "Transactions",
-      "unknownDate": "Unknown or invalid date",
-      "title": "Year {{year}}",
-      "rowsInBlock_one": "{{count}} row in this block",
-      "rowsInBlock_other": "{{count}} rows in this block",
-      "globalActive": " — global search active (all tables)",
-      "localActive": " — this table’s filter is active below",
-      "globalActiveCollapsed": " — global search active (expand to see)",
-      "localActiveCollapsed": " — this table’s filter is active (expand to see)",
-      "detailYearAria": "Year {{year}} details",
-      "detailAria": "Details: {{title}}"
+      "add": "Add a subtotal",
+      "filterLabel": "Σ {{label}}"
     },
     "filters": {
-      "globalActiveNotice": "Global search active — this table’s filters are ignored.",
-      "disabledByGlobal": "Disabled while the global search is filled in.",
-      "localInactivePlaceholder": "Local filter (inactive — global search)",
-      "localPlaceholder": "Search in this table…",
-      "searchAria": "Search for {{title}}",
+      "placeholder": "Search in the table…",
+      "searchAria": "Search donations",
       "shownCount_one": "{{count}} / {{total}} shown",
       "shownCount_other": "{{count}} / {{total}} shown",
-      "noMatchGlobal": "No rows match the global search for this block.",
-      "noMatchLocal": "No rows match this table’s filter."
+      "activeHint": " — filters active",
+      "noMatch": "No rows match the filters.",
+      "clearValueFilters": "Clear column filters"
     },
+
     "actions": {
       "title": "Actions",
       "edit": "Edit",
@@ -1250,16 +1454,16 @@
       "save": "Save"
     },
     "footer": {
-      "blockTotal": "Block total {{label}}",
+      "viewTotal": "Filtered view total",
       "summary": "Summary",
       "counted_one": "{{count}} row counted in the sum",
       "counted_other": "{{count}} rows counted in the sum",
       "ignoredExcluded_one": " · {{count}} ignored row excluded",
       "ignoredExcluded_other": " · {{count}} ignored rows excluded",
-      "globalSearch": ", global search",
-      "tableFilter": ", table filter applied",
+      "filtersApplied": ", filters applied",
       "amountColumnsMissing": "AMOUNT and AMOUNT GBP columns missing — total not computed"
     },
+
     "editModal": {
       "title": "Edit row (manual entry)"
     },
@@ -1455,11 +1659,15 @@
       },
       "quickDashboard": {
         "title": "Dashboard",
-        "p1": "Once data is imported, balances and movements appear here. Filters let you drill into types and accounts."
+        "p1": "Current-month cockpit: budget, positives, watch points, donations, and the month-data checklist."
+      },
+      "quickAnalyses": {
+        "title": "Analyses",
+        "p1": "Advanced charts: balance trends, movements, comparisons and filterable tables."
       },
       "quickFinish": {
         "title": "You’re set",
-        "p1": "Follow the checklist on the Dashboard if anything is still missing. The full guided tour (with sample data) remains available from the sidebar.",
+        "p1": "Follow the “Month data” checklist on the Dashboard if anything is still missing. The full guided tour (with sample data) remains available from the sidebar.",
         "p2": "Tip: export a project ZIP from Settings before moving machines."
       },
       "welcome": {
@@ -1517,7 +1725,12 @@
       },
       "dashboard": {
         "title": "Dashboard",
-        "p1": "Summary view: balance trends, movements, comparison charts and filterable tables. Ideal for an overall read before diving into the details.",
+        "p1": "Month cockpit: budget situation, positives, watch points, donations collected, and the month-data checklist.",
+        "p2": "For detailed charts and comparisons, open <strong>Analyses</strong> next."
+      },
+      "analyses": {
+        "title": "Analyses",
+        "p1": "Analytics view: balance trends, movements, comparison charts and filterable tables.",
         "p2": "Filters (dates, types, accounts) can be synchronised across blocks depending on your preferences."
       },
       "transactions": {

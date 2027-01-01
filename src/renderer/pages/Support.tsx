@@ -1,7 +1,8 @@
 /// <reference path="../vite-env.d.ts" />
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { startOfMonth, endOfMonth, startOfYear, endOfYear } from 'date-fns';
 import {
   SourceDataCSVService,
   type SourceDataResult,
@@ -23,6 +24,7 @@ import {
   coerceDisplayCurrency,
   displayCurrencyOptionsFromWorking,
 } from '../utils/displayCurrencyOptions';
+import { persistDisplayCurrencyPref } from '../services/displayCurrenciesProfileService';
 import { axisSymbolToCurrencyCode, isAmountIndicatorHeader } from '@/shared/workingCurrencies';
 import { getUiMessageTone, uiMessageClass } from '../utils/uiMessageTone';
 import {
@@ -38,6 +40,17 @@ import {
   writeSoutienBlocksToStorage,
 } from '../constants/soutienBlocksStorage';
 import {
+  readSupportBridgeEnabledFromStorage,
+  SUPPORT_BRIDGE_CHANGED_EVENT,
+} from '../constants/supportBridgeStorage';
+import {
+  clampSoutienDateRange,
+  readSoutienDateRangeFromStorage,
+  readSoutienFullYearsFromStorage,
+  writeSoutienDateRangeToStorage,
+  writeSoutienFullYearsToStorage,
+} from '../constants/soutienDateRangeStorage';
+import {
   readSoutienTitleCombineFromStorage,
   writeSoutienTitleCombineToStorage,
   rebalanceTitleCombineGroups,
@@ -45,15 +58,36 @@ import {
   type SoutienTitleCombinePersisted,
 } from '../constants/soutienTitleCombineGroupsStorage';
 import {
+  buildTitleColumnFilterValues,
+  expandTitleColumnFilterSelection,
+  parseTitleCombineFilterKey,
+  titleCombineGroupDisplayLabel,
+} from '@/shared/soutienTitleCombine';
+import {
+  buildProjectColumnFilterValues,
+  expandProjectColumnFilterSelection,
+  parseProjectSubtotalFilterKey,
+  projectSubtotalGroupDisplayLabel,
+  PROJECT_FILTER_NO_PROJECT_KEY,
+} from '@/shared/soutienProjectSubtotals';
+import {
   readSoutienProjectSubtotalFromStorage,
   writeSoutienProjectSubtotalToStorage,
-  rebalanceProjectSubtotalGroups,
+  updateProjectSubtotalGroupKeys,
   type SoutienProjectSubtotalGroup,
   type SoutienProjectSubtotalPersisted,
 } from '../constants/soutienProjectSubtotalGroupsStorage';
 import { useProjectsFromStorage } from '../hooks/useProjectsFromStorage';
 import { projetLabelForId, projetBackgroundStyle } from '../constants/projectsStorage';
 import { ProjetDisplayCell, ProjetSelectCell } from '../components/ProjetColumnCells';
+import DateRangeSlider from '../components/Common/DateRangeSlider';
+import ColumnValueFilter from '../components/Common/ColumnValueFilter';
+import {
+  filterRowsByColumnValues,
+  hasAnyColumnValueFilter,
+  uniqueValuesForColumn,
+  type ColumnValueFilters,
+} from '../utils/columnValueFilters';
 import {
   getSuggestions,
   getDateSuggestionsForMonth,
@@ -147,25 +181,53 @@ function focusNextSupportDraftInput(current: HTMLInputElement) {
   }, 0);
 }
 
-/** Extrait l’année (AAAA) d’une cellule date (formats ISO, JJ/MM/AAAA, JJ.MM.AAAA, JJ.MM.AA). */
-function parseYearFromCell(raw: string): number | null {
+/** Parse une cellule date (ISO, JJ/MM/AAAA, JJ.MM.AAAA, JJ.MM.AA) → Date locale ou null. */
+function parseDateFromCell(raw: string): Date | null {
   const s = (raw ?? '').trim();
   if (!s) return null;
   const iso = /^(\d{4})-(\d{2})-(\d{2})/;
   const dmy = /^(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})/;
   const mi = s.match(iso);
-  if (mi) return parseInt(mi[1], 10);
+  if (mi) {
+    const y = parseInt(mi[1], 10);
+    const m = parseInt(mi[2], 10);
+    const d = parseInt(mi[3], 10);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(y, m - 1, d);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
   const md = s.match(dmy);
   if (md) {
+    const day = parseInt(md[1], 10);
+    const month = parseInt(md[2], 10);
     const yy =
       md[3].length === 2
         ? parseInt(md[3], 10) < 50
           ? 2000 + parseInt(md[3], 10)
           : 1900 + parseInt(md[3], 10)
         : parseInt(md[3], 10);
-    return Number.isNaN(yy) ? null : yy;
+    if (Number.isNaN(yy) || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const dt = new Date(yy, month - 1, day);
+    return Number.isNaN(dt.getTime()) ? null : dt;
   }
   return null;
+}
+
+/** Snap une plage d’indices mois aux années civiles couvertes. */
+function snapRangeIndicesToFullYears(ds: Date[], range: [number, number]): [number, number] {
+  if (ds.length === 0) return range;
+  const lo = Math.min(range[0], range[1]);
+  const hi = Math.max(range[0], range[1]);
+  const startTs = startOfYear(ds[lo] ?? ds[0]!).getTime();
+  const endTs = endOfYear(ds[hi] ?? ds[ds.length - 1]!).getTime();
+  let startIdx = ds.findIndex((d) => d.getTime() >= startTs);
+  if (startIdx === -1) startIdx = ds.length - 1;
+  let endIdx = 0;
+  for (let i = 0; i < ds.length; i++) {
+    if (ds[i]!.getTime() <= endTs) endIdx = i;
+  }
+  if (startIdx > endIdx) endIdx = startIdx;
+  return [startIdx, endIdx];
 }
 
 function parseNumericCell(raw: string | null | undefined): number | null {
@@ -535,20 +597,6 @@ function ensureHeadersForWrite(headersIn: string[]): string[] {
   return headers;
 }
 
-type YearPanelState = {
-  filterText: string;
-  filterColumn: string;
-  sortColumn: string | null;
-  sortDirection: 'asc' | 'desc';
-};
-
-const DEFAULT_YEAR_PANEL: YearPanelState = {
-  filterText: '',
-  filterColumn: '__all__',
-  sortColumn: null,
-  sortDirection: 'asc',
-};
-
 function splitRowsByOrigin(
   rows: Record<string, string>[],
   rowOrigins: ('src' | 'support')[]
@@ -563,13 +611,6 @@ function splitRowsByOrigin(
   }
   return { srcRows, supportRows };
 }
-
-type YearGroupBase = {
-  yearKey: string;
-  year: number | null;
-  sectionTitle: string;
-  rows: Record<string, string>[];
-};
 
 const SUPPORT_MATCHED_SOURCE_VALUE = 'src_transactions_data.csv';
 
@@ -595,17 +636,21 @@ const Support: React.FC = () => {
   const [data, setData] = useState<SourceDataResult | null>(null);
   /** Pour chaque ligne de `data.rows` : fichier src_transaction_data.csv ou Support_data.csv. */
   const [rowOrigins, setRowOrigins] = useState<('src' | 'support')[]>([]);
+  /** Afficher les transactions bancaires typées Support dans les dons (préférence Profil). */
+  const [bridgeEnabled, setBridgeEnabled] = useState(() => readSupportBridgeEnabledFromStorage());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  /** État recherche / tri indépendant par bloc année (clé = yearKey). */
-  const [yearPanelState, setYearPanelState] = useState<Record<string, YearPanelState>>({});
-  /** Développé par défaut ; `false` = replié (persisté, localStorage). */
-  const [yearBlockExpanded, setYearBlockExpanded] = useState<Record<string, boolean>>(() => {
-    const s = readSoutienBlocksFromStorage();
-    return s?.yearBlocks ?? {};
-  });
-  /** Recherche sur toutes les colonnes, tous les blocs ; prioritaire sur les filtres par tableau. */
-  const [globalSearchText, setGlobalSearchText] = useState('');
+  /** Filtre / tri du tableau unique. */
+  const [filterText, setFilterText] = useState('');
+  const [filterColumn, setFilterColumn] = useState('__all__');
+  /** Filtres multi-valeurs par colonne (style Excel). */
+  const [columnValueFilters, setColumnValueFilters] = useState<ColumnValueFilters>({});
+  const [sortColumn, setSortColumn] = useState<string | null>(null);
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+  /** Indices mois sur l’axe `supportMonthDates` (persisté). */
+  const [dateRange, setDateRange] = useState<[number, number]>([0, 0]);
+  const dateRangeHydratedRef = useRef(false);
+  const [fullYearsMode, setFullYearsMode] = useState(() => readSoutienFullYearsFromStorage());
   /** Bloc « totaux par titre » : développé par défaut (persisté, localStorage). */
   const [titleTotalsBlockExpanded, setTitleTotalsBlockExpanded] = useState(() => {
     const s = readSoutienBlocksFromStorage();
@@ -616,7 +661,9 @@ const Support: React.FC = () => {
     key: 'title' | 'amount';
     dir: 'asc' | 'desc';
   }>({ key: 'title', dir: 'asc' });
-  /** Regroupements de libellés pour le tableau des totaux par titre (persisté, localStorage). */
+  /** N’afficher que les lignes issues d’un regroupement de libellés. */
+  const [showCombinedTitlesOnly, setShowCombinedTitlesOnly] = useState(false);
+  /** Regroupements de libellés pour le tableau des totaux par titre (profil AppState + cache LS). */
   const [titleCombineState, setTitleCombineState] = useState<SoutienTitleCombinePersisted>(() => {
     return (
       readSoutienTitleCombineFromStorage() ?? {
@@ -626,7 +673,7 @@ const Support: React.FC = () => {
       }
     );
   });
-  /** Sous-totaux par projet pour le tableau « sommes par projet » (persisté, localStorage). */
+  /** Sous-totaux par projet pour le tableau « sommes par projet » (profil AppState + cache LS). */
   const [projectSubtotalState, setProjectSubtotalState] = useState<SoutienProjectSubtotalPersisted>(() => {
     return (
       readSoutienProjectSubtotalFromStorage() ?? {
@@ -671,11 +718,7 @@ const Support: React.FC = () => {
     setDisplayCurrency((prev) => {
       const next = coerceDisplayCurrency(prev);
       if (next !== prev) {
-        try {
-          localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, next);
-        } catch {
-          /* ignore */
-        }
+        persistDisplayCurrencyPref(DISPLAY_CURRENCY_STORAGE_KEY, next);
       }
       return next;
     });
@@ -749,12 +792,17 @@ const Support: React.FC = () => {
   }, [loadData]);
 
   useEffect(() => {
+    const syncBridge = () => setBridgeEnabled(readSupportBridgeEnabledFromStorage());
+    window.addEventListener(SUPPORT_BRIDGE_CHANGED_EVENT, syncBridge);
+    return () => window.removeEventListener(SUPPORT_BRIDGE_CHANGED_EVENT, syncBridge);
+  }, []);
+
+  useEffect(() => {
     writeSoutienBlocksToStorage({
       titleTotalsExpanded: titleTotalsBlockExpanded,
       projectTotalsExpanded: projectTotalsBlockExpanded,
-      yearBlocks: yearBlockExpanded,
     });
-  }, [titleTotalsBlockExpanded, projectTotalsBlockExpanded, yearBlockExpanded]);
+  }, [titleTotalsBlockExpanded, projectTotalsBlockExpanded]);
 
   useEffect(() => {
     writeSoutienTitleCombineToStorage(titleCombineState);
@@ -763,6 +811,31 @@ const Support: React.FC = () => {
   useEffect(() => {
     writeSoutienProjectSubtotalToStorage(projectSubtotalState);
   }, [projectSubtotalState]);
+
+  useEffect(() => {
+    const refreshTitleCombine = () => {
+      const next = readSoutienTitleCombineFromStorage();
+      if (!next) return;
+      setTitleCombineState((prev) => {
+        if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+        return next;
+      });
+    };
+    const refreshSubtotals = () => {
+      const next = readSoutienProjectSubtotalFromStorage();
+      if (!next) return;
+      setProjectSubtotalState((prev) => {
+        if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+        return next;
+      });
+    };
+    window.addEventListener('chamaccounts-soutien-title-combine-changed', refreshTitleCombine);
+    window.addEventListener('chamaccounts-soutien-project-subtotals-changed', refreshSubtotals);
+    return () => {
+      window.removeEventListener('chamaccounts-soutien-title-combine-changed', refreshTitleCombine);
+      window.removeEventListener('chamaccounts-soutien-project-subtotals-changed', refreshSubtotals);
+    };
+  }, []);
 
   const typeHeader = useMemo(() => data?.headers.find((h) => /^type$/i.test(h)) ?? null, [data?.headers]);
 
@@ -782,7 +855,7 @@ const Support: React.FC = () => {
     [data?.headers]
   );
 
-  const yearDisplayHeaders = useMemo(
+  const tableDisplayHeaders = useMemo(
     () => displayHeaders.filter((h) => !/^type$/i.test(h)),
     [displayHeaders]
   );
@@ -794,8 +867,13 @@ const Support: React.FC = () => {
 
   const supportRowsOnly = useMemo(() => {
     if (!data?.rows || !typeHeader) return [] as Record<string, string>[];
-    return data.rows.filter((row) => (row[typeHeader] ?? '').trim().toLowerCase() === 'support');
-  }, [data?.rows, typeHeader]);
+    return data.rows.filter((row, i) => {
+      if ((row[typeHeader] ?? '').trim().toLowerCase() !== 'support') return false;
+      // Pont désactivé : masquer les transactions bancaires (affichage seul ; Support_data intact).
+      if (!bridgeEnabled && rowOrigins[i] === 'src') return false;
+      return true;
+    });
+  }, [data?.rows, typeHeader, bridgeEnabled, rowOrigins]);
 
   const dateColumn = useMemo(() => data?.headers.find((h) => /date/i.test(h)) ?? null, [data?.headers]);
 
@@ -822,9 +900,7 @@ const Support: React.FC = () => {
   const setDisplayCurrencyPersist = useCallback((currency: CurrencySymbol) => {
     const next = coerceDisplayCurrency(currency);
     setDisplayCurrency(next);
-    try {
-      localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, next);
-    } catch {}
+    persistDisplayCurrencyPref(DISPLAY_CURRENCY_STORAGE_KEY, next);
   }, []);
 
   const draftDateSuggestions = useMemo(() => {
@@ -871,19 +947,228 @@ const Support: React.FC = () => {
     [data?.headers]
   );
 
-  /** Lignes Support comptées dans les totaux (hors lignes ignorées pour Soutien). */
-  const supportRowsForAggregates = useMemo(
-    () =>
-      supportRowsOnly.filter((row) => !isRowIgnoredForSoutienTotals(row, soutienIgnoreHeader)),
-    [supportRowsOnly, soutienIgnoreHeader]
+  /** Mois distincts présents dans les dons (1er du mois), triés. */
+  const supportMonthDates = useMemo(() => {
+    if (!dateColumn) return [] as Date[];
+    const tsSet = new Set<number>();
+    for (const row of supportRowsOnly) {
+      const d = parseDateFromCell(row[dateColumn] ?? '');
+      if (!d) continue;
+      tsSet.add(startOfMonth(d).getTime());
+    }
+    return Array.from(tsSet)
+      .sort((a, b) => a - b)
+      .map((ts) => new Date(ts));
+  }, [supportRowsOnly, dateColumn]);
+
+  useEffect(() => {
+    const n = supportMonthDates.length;
+    if (n === 0) {
+      dateRangeHydratedRef.current = false;
+      setDateRange([0, 0]);
+      return;
+    }
+    setDateRange((prev) => {
+      if (!dateRangeHydratedRef.current) {
+        dateRangeHydratedRef.current = true;
+        const saved = readSoutienDateRangeFromStorage(n);
+        const base = saved ?? ([0, n - 1] as [number, number]);
+        return fullYearsMode ? snapRangeIndicesToFullYears(supportMonthDates, base) : base;
+      }
+      const clamped = clampSoutienDateRange(prev, n);
+      return fullYearsMode ? snapRangeIndicesToFullYears(supportMonthDates, clamped) : clamped;
+    });
+  }, [supportMonthDates, fullYearsMode]);
+
+  const dateRangeBoundsMs = useMemo(() => {
+    const n = supportMonthDates.length;
+    if (n === 0) return null as { startMs: number; endMs: number } | null;
+    const [lo, hi] = clampSoutienDateRange(dateRange, n);
+    const startDate = supportMonthDates[lo]!;
+    const endDate = supportMonthDates[hi]!;
+    const startMs = (fullYearsMode ? startOfYear(startDate) : startOfMonth(startDate)).getTime();
+    const endMs = (fullYearsMode ? endOfYear(endDate) : endOfMonth(endDate)).getTime();
+    return { startMs, endMs };
+  }, [supportMonthDates, dateRange, fullYearsMode]);
+
+  const sliderStartDate = useMemo(() => {
+    const n = supportMonthDates.length;
+    if (n === 0) return undefined;
+    const [lo] = clampSoutienDateRange(dateRange, n);
+    const d = supportMonthDates[lo]!;
+    return fullYearsMode ? startOfYear(d) : d;
+  }, [supportMonthDates, dateRange, fullYearsMode]);
+
+  const sliderEndDate = useMemo(() => {
+    const n = supportMonthDates.length;
+    if (n === 0) return undefined;
+    const [, hi] = clampSoutienDateRange(dateRange, n);
+    const d = supportMonthDates[hi]!;
+    return fullYearsMode ? endOfYear(d) : endOfMonth(d);
+  }, [supportMonthDates, dateRange, fullYearsMode]);
+
+  const handleDateRangeChange = useCallback(
+    (startDate: Date, endDate: Date) => {
+      const ds = supportMonthDates;
+      if (ds.length === 0) return;
+      const startTs = startOfMonth(startDate).getTime();
+      const endTs = endOfMonth(endDate).getTime();
+      let startIdx = ds.findIndex((d) => d.getTime() >= startTs);
+      if (startIdx === -1) startIdx = ds.length - 1;
+      let endIdx = 0;
+      for (let i = 0; i < ds.length; i++) {
+        if (ds[i]!.getTime() <= endTs) endIdx = i;
+      }
+      if (startIdx > endIdx) endIdx = startIdx;
+      const range: [number, number] = [startIdx, endIdx];
+      setDateRange(range);
+      writeSoutienDateRangeToStorage(range);
+    },
+    [supportMonthDates]
   );
 
-  /** Lignes Support prises en compte pour le récap par titre (même filtre que la recherche globale lorsqu’elle est active). */
-  const supportRowsForTitleTotals = useMemo(() => {
-    const g = globalSearchText.trim();
-    if (!g) return supportRowsForAggregates;
-    return filterSupportRowsBySearch(supportRowsForAggregates, globalSearchText, '__all__', data?.headers);
-  }, [supportRowsForAggregates, globalSearchText, data?.headers]);
+  const handleFullYearsModeChange = useCallback(
+    (enabled: boolean) => {
+      setFullYearsMode(enabled);
+      writeSoutienFullYearsToStorage(enabled);
+      const ds = supportMonthDates;
+      if (ds.length === 0) return;
+      if (enabled) {
+        setDateRange((prev) => {
+          const next = snapRangeIndicesToFullYears(ds, clampSoutienDateRange(prev, ds.length));
+          writeSoutienDateRangeToStorage(next);
+          return next;
+        });
+      }
+    },
+    [supportMonthDates]
+  );
+
+  /** Lignes Support dans la plage de dates (dates invalides toujours incluses). */
+  const supportRowsInDateRange = useMemo(() => {
+    if (!dateColumn || !dateRangeBoundsMs) return supportRowsOnly;
+    const { startMs, endMs } = dateRangeBoundsMs;
+    return supportRowsOnly.filter((row) => {
+      const d = parseDateFromCell(row[dateColumn] ?? '');
+      if (!d) return true;
+      const ts = d.getTime();
+      return ts >= startMs && ts <= endMs;
+    });
+  }, [supportRowsOnly, dateColumn, dateRangeBoundsMs]);
+
+  /**
+   * Filtres colonnes avec clés synthétiques TITLE / PROJET développées en valeurs membres
+   * (pour le filtrage des lignes et la cascade Excel des autres colonnes).
+   */
+  const effectiveColumnValueFilters = useMemo(() => {
+    let next: ColumnValueFilters = columnValueFilters;
+
+    if (titleColumnHeader) {
+      const selected = next[titleColumnHeader];
+      if (selected && [...selected].some((v) => parseTitleCombineFilterKey(v) != null)) {
+        next = {
+          ...next,
+          [titleColumnHeader]: expandTitleColumnFilterSelection(selected, titleCombineState.groups),
+        };
+      }
+    }
+
+    if (projetColumnHeader) {
+      const selected = next[projetColumnHeader];
+      if (selected && [...selected].some((v) => parseProjectSubtotalFilterKey(v) != null)) {
+        next = {
+          ...next,
+          [projetColumnHeader]: expandProjectColumnFilterSelection(
+            selected,
+            projectSubtotalState.groups
+          ),
+        };
+      }
+    }
+
+    return next;
+  }, [
+    columnValueFilters,
+    titleColumnHeader,
+    titleCombineState.groups,
+    projetColumnHeader,
+    projectSubtotalState.groups,
+  ]);
+
+  /** Après filtre date + valeurs de colonnes. */
+  const supportRowsAfterValueFilters = useMemo(
+    () => filterRowsByColumnValues(supportRowsInDateRange, effectiveColumnValueFilters),
+    [supportRowsInDateRange, effectiveColumnValueFilters]
+  );
+
+  /** Après filtre date + valeurs + recherche texte. */
+  const filteredSupportRows = useMemo(
+    () =>
+      filterSupportRowsBySearch(supportRowsAfterValueFilters, filterText, filterColumn, data?.headers),
+    [supportRowsAfterValueFilters, filterText, filterColumn, data?.headers]
+  );
+
+  /** Valeurs uniques par colonne (cascade Excel : hors filtre de la colonne elle-même). */
+  const uniqueValuesByColumn = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const h of tableDisplayHeaders) {
+      const raw = uniqueValuesForColumn(supportRowsInDateRange, h, effectiveColumnValueFilters);
+      if (titleColumnHeader && h === titleColumnHeader) {
+        map[h] = buildTitleColumnFilterValues(raw, titleCombineState.groups);
+      } else if (projetColumnHeader && h === projetColumnHeader) {
+        map[h] = buildProjectColumnFilterValues(raw, projectSubtotalState.groups);
+      } else {
+        map[h] = raw;
+      }
+    }
+    return map;
+  }, [
+    tableDisplayHeaders,
+    supportRowsInDateRange,
+    effectiveColumnValueFilters,
+    titleColumnHeader,
+    titleCombineState.groups,
+    projetColumnHeader,
+    projectSubtotalState.groups,
+  ]);
+
+  const sortedSupportRows = useMemo(
+    () => sortSupportRows(filteredSupportRows, sortColumn, sortDirection, data?.headers),
+    [filteredSupportRows, sortColumn, sortDirection, data?.headers]
+  );
+
+  const sortedSupportRowsForSum = useMemo(
+    () => sortedSupportRows.filter((row) => !isRowIgnoredForSoutienTotals(row, soutienIgnoreHeader)),
+    [sortedSupportRows, soutienIgnoreHeader]
+  );
+
+  const filteredViewTotal = useMemo(
+    () =>
+      sumDisplayAmountForRows(
+        sortedSupportRowsForSum,
+        displayCurrency,
+        amountColumnHeader,
+        currencyColumnHeader,
+        amountGbpHeader
+      ),
+    [
+      sortedSupportRowsForSum,
+      displayCurrency,
+      amountColumnHeader,
+      currencyColumnHeader,
+      amountGbpHeader,
+    ]
+  );
+
+  /** Lignes Support comptées dans les totaux (hors ignorées), même filtre date + recherche. */
+  const supportRowsForAggregates = useMemo(
+    () =>
+      filteredSupportRows.filter((row) => !isRowIgnoredForSoutienTotals(row, soutienIgnoreHeader)),
+    [filteredSupportRows, soutienIgnoreHeader]
+  );
+
+  /** Alias pour les récap titre / projet (même jeu filtré). */
+  const supportRowsForTitleTotals = supportRowsForAggregates;
 
   const titleTotalsByTitle = useMemo(() => {
     if (!titleColumnHeader || (!amountColumnHeader && !amountGbpHeader)) {
@@ -898,11 +1183,6 @@ const Support: React.FC = () => {
       amountGbpHeader
     );
   }, [supportRowsForTitleTotals, titleColumnHeader, displayCurrency, amountColumnHeader, currencyColumnHeader, amountGbpHeader]);
-
-  const titleTotalsGrand = useMemo(
-    () => titleTotalsByTitle.reduce((s, x) => s + x.totalAmount, 0),
-    [titleTotalsByTitle]
-  );
 
   const titleLabelFor = useCallback(
     (title: string) => (title === UNTITLED_TITLE_KEY ? t('support.untitled') : title),
@@ -920,8 +1200,18 @@ const Support: React.FC = () => {
     [titleTotalsByTitle, titleCombineState.applyCombine, titleCombineState.groups, titleLabelFor]
   );
 
+  const titleCombineActive =
+    titleCombineState.applyCombine && titleCombineState.groups.some((g) => g.titles.length > 0);
+
+  const combinedTitlesOnlyActive = showCombinedTitlesOnly && titleCombineActive;
+
+  const titleTotalsDisplayRowsFiltered = useMemo(() => {
+    if (!combinedTitlesOnlyActive) return titleTotalsDisplayRows;
+    return titleTotalsDisplayRows.filter((r) => r.rowKey.startsWith('combine:'));
+  }, [titleTotalsDisplayRows, combinedTitlesOnlyActive]);
+
   const titleTotalsDisplayRowsSorted = useMemo(() => {
-    const list = [...titleTotalsDisplayRows];
+    const list = [...titleTotalsDisplayRowsFiltered];
     const { key, dir } = titleTotalsTableSort;
     const mult = dir === 'asc' ? 1 : -1;
     if (key === 'title') {
@@ -936,7 +1226,15 @@ const Support: React.FC = () => {
       });
     }
     return list;
-  }, [titleTotalsDisplayRows, titleTotalsTableSort]);
+  }, [titleTotalsDisplayRowsFiltered, titleTotalsTableSort]);
+
+  const titleTotalsGrand = useMemo(
+    () =>
+      combinedTitlesOnlyActive
+        ? titleTotalsDisplayRowsSorted.reduce((s, x) => s + x.totalAmount, 0)
+        : titleTotalsByTitle.reduce((s, x) => s + x.totalAmount, 0),
+    [combinedTitlesOnlyActive, titleTotalsDisplayRowsSorted, titleTotalsByTitle]
+  );
 
   const titleKeysInCurrentTotals = useMemo(
     () => new Set(titleTotalsByTitle.map((x) => x.title)),
@@ -954,9 +1252,6 @@ const Support: React.FC = () => {
     }
     return [...set].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   }, [titleTotalsByTitle, titleCombineState.groups]);
-
-  const titleCombineActive =
-    titleCombineState.applyCombine && titleCombineState.groups.some((g) => g.titles.length > 0);
 
   const projectTotalsList = useMemo(() => {
     if (!projetColumnHeader || (!amountColumnHeader && !amountGbpHeader)) {
@@ -1036,92 +1331,78 @@ const Support: React.FC = () => {
     [projectTotalsList]
   );
 
-  /** Lignes Support uniquement, découpées par année (sans filtre recherche — filtré par tableau). */
-  const yearGroupsBase = useMemo((): YearGroupBase[] => {
-    if (!supportRowsOnly.length) return [];
-    if (!dateColumn) {
-      return [
-        {
-          yearKey: 'all',
-          year: null,
-          sectionTitle: t('support.year.allTransactions'),
-          rows: supportRowsOnly,
-        },
-      ];
-    }
-    const byYear = new Map<number, Record<string, string>[]>();
-    const unknown: Record<string, string>[] = [];
-    for (const row of supportRowsOnly) {
-      const y = parseYearFromCell(row[dateColumn] ?? '');
-      if (y === null) {
-        unknown.push(row);
-      } else {
-        if (!byYear.has(y)) byYear.set(y, []);
-        byYear.get(y)!.push(row);
+  const handleSortTable = useCallback((header: string) => {
+    setSortColumn((prevCol) => {
+      if (prevCol === header) {
+        setSortDirection((d) => (d === 'asc' ? 'desc' : 'asc'));
+        return prevCol;
       }
-    }
-    const yearsDesc = [...byYear.keys()].sort((a, b) => b - a);
-    const out: YearGroupBase[] = [];
-    for (const y of yearsDesc) {
-      out.push({
-        yearKey: `y${y}`,
-        year: y,
-        sectionTitle: String(y),
-        rows: byYear.get(y)!,
-      });
-    }
-    if (unknown.length > 0) {
-      out.push({
-        yearKey: 'yunknown',
-        year: null,
-        sectionTitle: t('support.year.unknownDate'),
-        rows: unknown,
-      });
-    }
-    return out;
-  }, [supportRowsOnly, dateColumn, t]);
-
-  const handleSortYear = useCallback((yearKey: string, header: string) => {
-    setYearPanelState((prev) => {
-      const cur = { ...DEFAULT_YEAR_PANEL, ...prev[yearKey] };
-      if (cur.sortColumn === header) {
-        return {
-          ...prev,
-          [yearKey]: {
-            ...cur,
-            sortDirection: cur.sortDirection === 'asc' ? 'desc' : 'asc',
-          },
-        };
-      }
-      return {
-        ...prev,
-        [yearKey]: {
-          ...cur,
-          sortColumn: header,
-          sortDirection: 'asc',
-        },
-      };
+      setSortDirection('asc');
+      return header;
     });
   }, []);
 
-  const patchYearPanel = useCallback((yearKey: string, patch: Partial<YearPanelState>) => {
-    setYearPanelState((prev) => {
-      const cur = { ...DEFAULT_YEAR_PANEL, ...prev[yearKey] };
-      return { ...prev, [yearKey]: { ...cur, ...patch } };
-    });
+  const handleSortTableDirection = useCallback((header: string, direction: 'asc' | 'desc') => {
+    setSortColumn(header);
+    setSortDirection(direction);
   }, []);
 
-  const isYearBlockExpanded = useCallback(
-    (yearKey: string) => yearBlockExpanded[yearKey] !== false,
-    [yearBlockExpanded]
+  const projectKeyLabelFor = useCallback(
+    (projectKey: string) =>
+      projectKey === PROJECT_FILTER_NO_PROJECT_KEY
+        ? t('support.noProject')
+        : projetLabelForId(projects, projectKey) || projectKey,
+    [projects, t]
   );
 
-  const toggleYearBlock = useCallback((yearKey: string) => {
-    setYearBlockExpanded((prev) => {
-      const expanded = prev[yearKey] !== false;
-      return { ...prev, [yearKey]: !expanded };
-    });
-  }, []);
+  const columnValueFilterLabel = useCallback(
+    (column: string, raw: string) => {
+      if (projetColumnHeader && column === projetColumnHeader) {
+        const subtotalId = parseProjectSubtotalFilterKey(raw);
+        if (subtotalId != null) {
+          const group = projectSubtotalState.groups.find((g) => g.id === subtotalId);
+          if (group) {
+            return t('support.subtotals.filterLabel', {
+              label: projectSubtotalGroupDisplayLabel(group, projectKeyLabelFor),
+            });
+          }
+        }
+        return projetLabelForId(projects, raw) || raw || t('support.noProject');
+      }
+      if (/^projet$/i.test(column)) {
+        return projetLabelForId(projects, raw) || raw || t('columnValueFilter.blank');
+      }
+      if (/^account$/i.test(column) || /compte/i.test(column)) {
+        return accountLabelFromSource(raw) || raw;
+      }
+      if (/date/i.test(column)) {
+        return formatDateDDMMYYYY(raw) || raw;
+      }
+      if (titleColumnHeader && column === titleColumnHeader) {
+        const combineId = parseTitleCombineFilterKey(raw);
+        if (combineId != null) {
+          const group = titleCombineState.groups.find((g) => g.id === combineId);
+          if (group) {
+            return t('support.titleCombine.filterLabel', {
+              label: titleCombineGroupDisplayLabel(group, titleLabelFor),
+            });
+          }
+        }
+        if (raw === '' || raw === UNTITLED_TITLE_KEY) return t('support.untitled');
+      }
+      return raw;
+    },
+    [
+      projects,
+      t,
+      projetColumnHeader,
+      projectSubtotalState.groups,
+      projectKeyLabelFor,
+      titleColumnHeader,
+      titleCombineState.groups,
+      titleLabelFor,
+    ]
+  );
 
   const resetDraft = useCallback(() => {
     setDraftDate('');
@@ -1613,14 +1894,20 @@ const Support: React.FC = () => {
     [data, typeHeader, persistMergedFiles, loadData, rowOrigins, t]
   );
 
+  const valueFiltersActive = hasAnyColumnValueFilter(columnValueFilters);
+  const filterActive = filterText.trim().length > 0 || valueFiltersActive;
+  const dateFilterActive =
+    supportMonthDates.length > 0 &&
+    !(dateRange[0] === 0 && dateRange[1] === supportMonthDates.length - 1);
+
   /** Résumé du nombre de lignes pris en compte dans les récapitulatifs par titre / projet. */
-  const aggregateRowsSummary = globalSearchText.trim()
-    ? t('support.afterGlobalSearch', { count: supportRowsForTitleTotals.length })
-    : `${t('support.countedInSummary', { count: supportRowsForAggregates.length })}${
-        supportRowsOnly.length > supportRowsForAggregates.length
-          ? t('support.ignoredSuffix', { count: supportRowsOnly.length - supportRowsForAggregates.length })
-          : ''
-      }`;
+  const aggregateRowsSummary = `${t('support.countedInSummary', { count: supportRowsForAggregates.length })}${
+    filteredSupportRows.length > supportRowsForAggregates.length
+      ? t('support.ignoredSuffix', {
+          count: filteredSupportRows.length - supportRowsForAggregates.length,
+        })
+      : ''
+  }${filterActive || dateFilterActive ? t('support.afterFiltersSuffix') : ''}`;
 
   return (
     <>
@@ -1660,7 +1947,21 @@ const Support: React.FC = () => {
           </div>
         </div>
 
-        <div className="mb-4 bg-white rounded-lg shadow p-4 border border-gray-200">
+        <section
+          className="mb-6 rounded-xl border-2 border-blue-200 bg-gradient-to-b from-blue-50 to-blue-50/40 p-3 sm:p-4 space-y-3 shadow-sm"
+          aria-labelledby="support-entry-zone-title"
+          aria-label={t('support.zones.entryAria')}
+        >
+          <div className="flex flex-wrap items-center gap-2 px-0.5 pb-0.5">
+            <span className="inline-flex items-center rounded-md bg-blue-700 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
+              {t('support.zones.entryBadge')}
+            </span>
+            <h2 id="support-entry-zone-title" className="text-sm font-semibold text-blue-950">
+              {t('support.zones.entryTitle')}
+            </h2>
+          </div>
+
+        <div className="bg-white rounded-lg shadow-sm p-4 border border-blue-100">
           <div className="flex items-stretch gap-2 mb-0">
             <div
               className="flex flex-1 min-w-0 items-center justify-between gap-3 cursor-pointer select-none"
@@ -1678,16 +1979,16 @@ const Support: React.FC = () => {
             >
               <div className="flex items-center gap-2 min-w-0">
                 <span
-                  className="inline-block transition-transform duration-200 text-gray-500 shrink-0"
+                  className="inline-block transition-transform duration-200 text-blue-600 shrink-0"
                   style={{ transform: importModuleExpanded ? 'rotate(0deg)' : 'rotate(-90deg)' }}
                   aria-hidden
                 >
                   ▼
                 </span>
                 <div className="min-w-0">
-                  <h2 className="text-lg font-semibold text-gray-800">
+                  <h3 className="text-lg font-semibold text-gray-800">
                     {t('transactions.importWizard.title')}
-                  </h2>
+                  </h3>
                   <p className="text-sm text-gray-500 mt-0.5">
                     {importModuleExpanded
                       ? t('support.importModule.close')
@@ -1961,17 +2262,9 @@ const Support: React.FC = () => {
           )}
         </div>
 
-        {loading && (
-          <div className="flex items-center justify-center py-12 text-gray-500">{t('common.loading')}</div>
-        )}
-
-        {error && !loading && (
-          <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3">{error}</div>
-        )}
-
         {data && !loading && typeHeader && (
-          <div className="mb-4 rounded-lg border border-gray-200 bg-white shadow-sm p-4 space-y-3">
-              <h2 className="text-lg font-semibold text-gray-800">{t('support.addLine.title')}</h2>
+          <div className="rounded-lg border border-blue-100 bg-white shadow-sm p-4 space-y-3">
+              <h3 className="text-lg font-semibold text-gray-800">{t('support.addLine.title')}</h3>
               <p className="text-sm text-gray-600">
                 {t('support.addLine.description')}
               </p>
@@ -2124,6 +2417,15 @@ const Support: React.FC = () => {
               </div>
           </div>
         )}
+        </section>
+
+        {loading && (
+          <div className="flex items-center justify-center py-12 text-gray-500">{t('common.loading')}</div>
+        )}
+
+        {error && !loading && (
+          <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3">{error}</div>
+        )}
 
         {data && !loading && !typeHeader && (
           <div className="rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-4 py-3">
@@ -2132,8 +2434,21 @@ const Support: React.FC = () => {
         )}
 
         {data && !loading && typeHeader && (
+          <section
+            className="rounded-xl border-2 border-slate-300 bg-gradient-to-b from-slate-100 to-slate-50/70 p-3 sm:p-4 space-y-4 shadow-sm"
+            aria-labelledby="support-viz-zone-title"
+            aria-label={t('support.zones.vizAria')}
+          >
+            <div className="flex flex-wrap items-center gap-2 px-0.5 pb-0.5">
+              <span className="inline-flex items-center rounded-md bg-slate-700 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-white">
+                {t('support.zones.vizBadge')}
+              </span>
+              <h2 id="support-viz-zone-title" className="text-sm font-semibold text-slate-900">
+                {t('support.zones.vizTitle')}
+              </h2>
+            </div>
           <div className="flex flex-col gap-6">
-            <p className="text-sm text-gray-600">
+            <p className="text-sm text-slate-700 bg-white/70 border border-slate-200 rounded-lg px-3 py-2">
               {t('support.intro', {
                 count: supportRowsOnly.length,
                 fileValue: TRANSACTION_SOURCE_VALUE_FILE,
@@ -2145,42 +2460,6 @@ const Support: React.FC = () => {
               </p>
             ) : (
               <>
-                <div className="rounded-xl border-2 border-blue-200/80 bg-gradient-to-br from-blue-50/90 to-white px-4 py-3 shadow-sm">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-                    <label
-                      htmlFor="soutien-global-search"
-                      className="text-sm font-semibold text-gray-900 shrink-0 sm:pt-0.5"
-                    >
-                      {t('support.globalSearch.label')}
-                    </label>
-                    <div className="flex flex-1 flex-wrap items-center gap-2 min-w-0">
-                      <input
-                        id="soutien-global-search"
-                        type="search"
-                        autoComplete="off"
-                        value={globalSearchText}
-                        onChange={(e) => setGlobalSearchText(e.target.value)}
-                        placeholder={t('support.globalSearch.placeholder')}
-                        disabled={csvWriteLoading}
-                        className="flex-1 min-w-[12rem] rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm text-gray-900 placeholder-gray-400 shadow-inner focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                        aria-describedby="soutien-global-search-hint"
-                      />
-                      {globalSearchText.trim() ? (
-                        <button
-                          type="button"
-                          onClick={() => setGlobalSearchText('')}
-                          disabled={csvWriteLoading}
-                          className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 whitespace-nowrap"
-                        >
-                          {t('transactions.filters.clear')}
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                  <p id="soutien-global-search-hint" className="text-xs text-gray-600 mt-2">
-                    {t('support.globalSearch.hint')}
-                  </p>
-                </div>
                 <section
                   className="flex flex-col rounded-xl border-2 border-gray-200/90 bg-white shadow-md overflow-hidden"
                   aria-labelledby="soutien-bloc-titre-by-title"
@@ -2218,9 +2497,10 @@ const Support: React.FC = () => {
                           {aggregateRowsSummary}
                           {titleTotalsByTitle.length > 0
                             ? `${t('support.titleTotals.distinctTitles', { count: titleTotalsByTitle.length })}${
-                                titleCombineActive &&
-                                titleTotalsDisplayRows.length !== titleTotalsByTitle.length
-                                  ? t('support.titleTotals.displayedRows', { count: titleTotalsDisplayRows.length })
+                                titleCombineActive || combinedTitlesOnlyActive
+                                  ? t('support.titleTotals.displayedRows', {
+                                      count: titleTotalsDisplayRowsSorted.length,
+                                    })
                                   : ''
                               }`
                             : ''}
@@ -2290,7 +2570,7 @@ const Support: React.FC = () => {
                               </button>
                               {titleCombineState.regroupementPanelExpanded ? (
                                 <div className="px-3 pb-3 pt-0 space-y-3 border-t border-slate-200/80">
-                                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                                  <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 pt-2">
                                     <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer select-none shrink-0">
                                       <input
                                         type="checkbox"
@@ -2305,6 +2585,27 @@ const Support: React.FC = () => {
                                         className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                                       />
                                       {t('support.applyToTable')}
+                                    </label>
+                                    <label
+                                      className={`flex items-center gap-2 text-sm select-none shrink-0 ${
+                                        titleCombineActive
+                                          ? 'text-gray-700 cursor-pointer'
+                                          : 'text-gray-400 cursor-not-allowed'
+                                      }`}
+                                      title={
+                                        titleCombineActive
+                                          ? undefined
+                                          : t('support.titleCombine.showCombinedOnlyDisabled')
+                                      }
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={showCombinedTitlesOnly}
+                                        onChange={(e) => setShowCombinedTitlesOnly(e.target.checked)}
+                                        disabled={csvWriteLoading || !titleCombineActive}
+                                        className="rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50"
+                                      />
+                                      {t('support.titleCombine.showCombinedOnly')}
                                     </label>
                                   </div>
                                   <p className="text-xs text-gray-600 leading-relaxed">
@@ -2713,7 +3014,7 @@ const Support: React.FC = () => {
                                                           : g.projectKeys.filter((x) => x !== opt.projectKey);
                                                         setProjectSubtotalState((s) => ({
                                                           ...s,
-                                                          groups: rebalanceProjectSubtotalGroups(
+                                                          groups: updateProjectSubtotalGroupKeys(
                                                             s.groups,
                                                             g.id,
                                                             nextKeys
@@ -2828,123 +3129,73 @@ const Support: React.FC = () => {
                   className="h-0 border-0 border-t-2 border-gray-200/90"
                   aria-hidden
                 />
-                {yearGroupsBase.map((group) => {
-                const panel = { ...DEFAULT_YEAR_PANEL, ...yearPanelState[group.yearKey] };
-                const globalActive = globalSearchText.trim().length > 0;
-                const filtered = filterSupportRowsBySearch(
-                  group.rows,
-                  globalActive ? globalSearchText : panel.filterText,
-                  globalActive ? '__all__' : panel.filterColumn,
-                  data?.headers
-                );
-                const sorted = sortSupportRows(filtered, panel.sortColumn, panel.sortDirection, data?.headers);
-                const sortedForSum = sorted.filter(
-                  (row) => !isRowIgnoredForSoutienTotals(row, soutienIgnoreHeader)
-                );
-                const yearTotal = sumDisplayAmountForRows(
-                  sortedForSum,
-                  displayCurrency,
-                  amountColumnHeader,
-                  currencyColumnHeader,
-                  amountGbpHeader
-                );
-                const ignoredInSortedView = sorted.length - sortedForSum.length;
-                const localFilterActive = panel.filterText.trim().length > 0;
-                const filterActive = globalActive || localFilterActive;
-                const expanded = isYearBlockExpanded(group.yearKey);
-
-                return (
-                  <section
-                    key={group.yearKey}
-                    className="flex flex-col rounded-xl border-2 border-gray-200/90 bg-white shadow-md overflow-hidden"
-                    aria-labelledby={`soutien-bloc-titre-${group.yearKey}`}
-                  >
-                    <header
-                      className={`bg-gradient-to-br from-slate-50 to-white ${
-                        expanded ? 'border-b-2 border-gray-200' : 'rounded-b-xl border-b-0'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        className="w-full px-4 py-3 sm:py-4 text-left flex items-start gap-3 hover:bg-slate-50/90 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset rounded-none"
-                        aria-expanded={expanded}
-                        aria-controls={expanded ? `soutien-panel-${group.yearKey}` : undefined}
-                        onClick={() => toggleYearBlock(group.yearKey)}
-                      >
+                <section
+                  className="flex flex-col rounded-xl border-2 border-gray-200/90 bg-white shadow-md overflow-hidden"
+                  aria-labelledby="soutien-bloc-titre-table"
+                >
+                  <header className="bg-gradient-to-br from-slate-50 to-white border-b-2 border-gray-200">
+                    <div className="w-full px-4 py-3 sm:py-4 flex items-start gap-3">
+                      <span className="min-w-0 flex-1">
                         <span
-                          className={`mt-1.5 shrink-0 text-gray-500 text-sm leading-none transition-transform duration-200 ${
-                            expanded ? 'rotate-90' : ''
-                          }`}
-                          aria-hidden
+                          id="soutien-bloc-titre-table"
+                          className="block text-xl sm:text-2xl font-bold text-gray-900 tracking-tight"
                         >
-                          ▶
+                          {t('support.table.title')}
                         </span>
-                        <span className="min-w-0 flex-1">
-                          <span
-                            id={`soutien-bloc-titre-${group.yearKey}`}
-                            className="block text-xl sm:text-2xl font-bold text-gray-900 tracking-tight"
-                          >
-                            {group.year != null ? t('support.year.title', { year: group.sectionTitle }) : group.sectionTitle}
+                        <span className="block text-sm text-gray-500 mt-1.5">
+                          {t('support.filters.shownCount', {
+                            count: sortedSupportRows.length,
+                            total: supportRowsOnly.length,
+                          })}
+                          {filterActive || dateFilterActive ? t('support.filters.activeHint') : ''}
+                        </span>
+                      </span>
+                      {(amountColumnHeader || amountGbpHeader) && filteredViewTotal !== null ? (
+                        <div className="shrink-0 ml-auto pl-2 self-center text-right min-w-0 sm:max-w-[min(100%,28rem)]">
+                          <span className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
+                            {`Σ ${getDisplayCurrencyCode(displayCurrency)}`}
                           </span>
-                          <span className="block text-sm text-gray-500 mt-1.5">
-                            {t('support.year.rowsInBlock', { count: group.rows.length })}
-                            {filterActive && expanded
-                              ? globalActive
-                                ? t('support.year.globalActive')
-                                : t('support.year.localActive')
-                              : filterActive && !expanded
-                                ? globalActive
-                                  ? t('support.year.globalActiveCollapsed')
-                                  : t('support.year.localActiveCollapsed')
-                                : ''}
+                          <span className="block text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums leading-tight">
+                            {formatDisplayAmount(filteredViewTotal, displayCurrency)}
                           </span>
-                        </span>
-                        {!expanded && (amountColumnHeader || amountGbpHeader) && yearTotal !== null ? (
-                          <div className="shrink-0 ml-auto pl-2 self-center text-right min-w-0 sm:max-w-[min(100%,28rem)]">
-                            <span className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
-                              {`Σ ${getDisplayCurrencyCode(displayCurrency)}`}
-                            </span>
-                            <span className="block text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums leading-tight">
-                              {formatDisplayAmount(yearTotal, displayCurrency)}
-                            </span>
-                          </div>
-                        ) : null}
-                      </button>
-                    </header>
-                    {expanded ? (
-                      <div
-                        id={`soutien-panel-${group.yearKey}`}
-                        className="flex flex-col min-h-0"
-                        role="region"
-                        aria-label={
-                          group.year != null
-                            ? t('support.year.detailYearAria', { year: group.sectionTitle })
-                            : t('support.year.detailAria', { title: group.sectionTitle })
-                        }
-                      >
-                    <div className="shrink-0 px-4 py-2.5 border-b border-gray-100 bg-gray-50/80 flex flex-wrap items-center gap-3">
-                      {globalActive ? (
-                        <span className="text-xs font-medium text-amber-900 bg-amber-100/90 border border-amber-200 rounded-md px-2 py-1.5 w-full sm:w-auto">
-                          {t('support.filters.globalActiveNotice')}
-                        </span>
+                        </div>
                       ) : null}
+                    </div>
+                  </header>
+                  <div
+                    id="soutien-panel-table"
+                    className="flex flex-col min-h-0"
+                    role="region"
+                    aria-label={t('support.table.regionAria')}
+                  >
+                    {supportMonthDates.length > 0 ? (
+                      <div className="w-full px-4 pt-4 pb-2">
+                        <DateRangeSlider
+                          minDate={supportMonthDates[0]!}
+                          maxDate={supportMonthDates[supportMonthDates.length - 1]!}
+                          startDate={sliderStartDate}
+                          endDate={sliderEndDate}
+                          onChange={handleDateRangeChange}
+                          fullYearsMode={fullYearsMode}
+                          onFullYearsModeChange={handleFullYearsModeChange}
+                          fullYearsLabel={t('dashboard.dateRange.fullYears')}
+                        />
+                      </div>
+                    ) : null}
+                    <div className="shrink-0 px-4 py-2.5 border-b border-gray-100 bg-gray-50/80 flex flex-wrap items-center gap-3">
                       <div className="flex items-center gap-2 min-w-0">
-                        <label
-                          htmlFor={`soutien-col-${group.yearKey}`}
-                          className={`text-sm whitespace-nowrap ${globalActive ? 'text-gray-400' : 'text-gray-600'}`}
-                        >
+                        <label htmlFor="soutien-col-filter" className="text-sm whitespace-nowrap text-gray-600">
                           {t('transactions.filters.column')}
                         </label>
                         <select
-                          id={`soutien-col-${group.yearKey}`}
-                          value={panel.filterColumn}
-                          onChange={(e) => patchYearPanel(group.yearKey, { filterColumn: e.target.value })}
-                          className="rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-800 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 min-w-[120px] disabled:opacity-60"
-                          disabled={csvWriteLoading || globalActive}
-                          title={globalActive ? t('support.filters.disabledByGlobal') : undefined}
+                          id="soutien-col-filter"
+                          value={filterColumn}
+                          onChange={(e) => setFilterColumn(e.target.value)}
+                          className="rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-800 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 min-w-[120px]"
+                          disabled={csvWriteLoading}
                         >
                           <option value="__all__">{t('transactions.filters.allColumns')}</option>
-                          {yearDisplayHeaders.map((h) => (
+                          {tableDisplayHeaders.map((h) => (
                             <option key={h} value={h}>
                               {displaySupportHeaderLabel(h, displayCurrency)}
                             </option>
@@ -2953,212 +3204,197 @@ const Support: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-2 flex-1 min-w-[180px]">
                         <input
-                          id={`soutien-search-${group.yearKey}`}
+                          id="soutien-search-filter"
                           type="text"
-                          placeholder={
-                            globalActive ? t('support.filters.localInactivePlaceholder') : t('support.filters.localPlaceholder')
-                          }
-                          value={panel.filterText}
-                          onChange={(e) => patchYearPanel(group.yearKey, { filterText: e.target.value })}
-                          className="flex-1 rounded border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800 placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 min-w-0 disabled:opacity-60"
-                          disabled={csvWriteLoading || globalActive}
-                          aria-label={t('support.filters.searchAria', { title: group.sectionTitle })}
-                          title={globalActive ? t('support.filters.disabledByGlobal') : undefined}
+                          placeholder={t('support.filters.placeholder')}
+                          value={filterText}
+                          onChange={(e) => setFilterText(e.target.value)}
+                          className="flex-1 rounded border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-800 placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 min-w-0"
+                          disabled={csvWriteLoading}
+                          aria-label={t('support.filters.searchAria')}
                         />
-                        {panel.filterText && !globalActive ? (
+                        {filterText ? (
                           <button
                             type="button"
-                            onClick={() => patchYearPanel(group.yearKey, { filterText: '' })}
+                            onClick={() => setFilterText('')}
                             className="text-gray-500 hover:text-gray-700 text-sm whitespace-nowrap"
                           >
                             {t('transactions.filters.clear')}
                           </button>
                         ) : null}
                       </div>
+                      {valueFiltersActive ? (
+                        <button
+                          type="button"
+                          onClick={() => setColumnValueFilters({})}
+                          className="text-blue-600 hover:text-blue-800 text-sm whitespace-nowrap"
+                          disabled={csvWriteLoading}
+                        >
+                          {t('support.filters.clearValueFilters')}
+                        </button>
+                      ) : null}
                       <span className="text-gray-500 text-sm">
-                        {t('support.filters.shownCount', { count: sorted.length, total: group.rows.length })}
+                        {t('support.filters.shownCount', {
+                          count: sortedSupportRows.length,
+                          total: supportRowsInDateRange.length,
+                        })}
                       </span>
                     </div>
-                    <div className="px-4 pt-3 pb-1">
-                      <p className="text-xs font-medium uppercase tracking-wide text-gray-400 mb-2">{t('transactions.title')}</p>
+                    <div className="px-4 pt-3 pb-4">
+                      <p className="text-xs font-medium uppercase tracking-wide text-gray-400 mb-2">
+                        {t('transactions.title')}
+                      </p>
                       <div className="rounded-lg border border-gray-200 bg-white overflow-hidden shadow-inner">
-                        <div className="overflow-auto max-h-[min(50vh,520px)] min-h-[120px] overscroll-contain">
-                      <table className="w-full border-collapse text-sm min-w-[640px]">
-                        <thead className="sticky top-0 bg-gray-100 border-b border-gray-200 z-10">
-                          <tr>
-                            {yearDisplayHeaders.map((h) => (
-                              <th
-                                key={h}
-                                onClick={() => handleSortYear(group.yearKey, h)}
-                                className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap cursor-pointer select-none hover:bg-gray-200 transition-colors"
-                              >
-                                <span className="inline-flex items-center gap-1">
-                                  {displaySupportHeaderLabel(h, displayCurrency)}
-                                  {panel.sortColumn === h && (
-                                    <span
-                                      className="text-blue-600"
-                                      aria-label={
-                                        panel.sortDirection === 'asc'
-                                          ? t('transactions.table.sortAsc')
-                                          : t('transactions.table.sortDesc')
-                                      }
-                                    >
-                                      {panel.sortDirection === 'asc' ? '↑' : '↓'}
+                        <div className="h-[min(50vh,520px)] overflow-auto overscroll-contain">
+                          <table className="w-full border-collapse text-sm min-w-[640px]">
+                            <thead className="sticky top-0 bg-gray-100 border-b border-gray-200 z-10">
+                              <tr>
+                                {tableDisplayHeaders.map((h) => (
+                                  <th
+                                    key={h}
+                                    className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap select-none hover:bg-gray-200 transition-colors"
+                                  >
+                                    <span className="inline-flex items-center gap-1 max-w-full">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSortTable(h)}
+                                        className="inline-flex items-center gap-1 min-w-0 text-left font-semibold text-gray-700 hover:text-gray-900 cursor-pointer"
+                                      >
+                                        <span className="truncate">
+                                          {displaySupportHeaderLabel(h, displayCurrency)}
+                                        </span>
+                                        {sortColumn === h && (
+                                          <span
+                                            className="text-blue-600 shrink-0"
+                                            aria-label={
+                                              sortDirection === 'asc'
+                                                ? t('transactions.table.sortAsc')
+                                                : t('transactions.table.sortDesc')
+                                            }
+                                          >
+                                            {sortDirection === 'asc' ? '↑' : '↓'}
+                                          </span>
+                                        )}
+                                      </button>
+                                      <ColumnValueFilter
+                                        column={h}
+                                        uniqueValues={uniqueValuesByColumn[h] ?? []}
+                                        filters={columnValueFilters}
+                                        onChange={setColumnValueFilters}
+                                        getLabel={(raw) => columnValueFilterLabel(h, raw)}
+                                        onSortAsc={() => handleSortTableDirection(h, 'asc')}
+                                        onSortDesc={() => handleSortTableDirection(h, 'desc')}
+                                        disabled={csvWriteLoading}
+                                      />
                                     </span>
-                                  )}
-                                </span>
-                              </th>
-                            ))}
-                            <th className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap bg-gray-100 sticky right-0 z-20 border-l border-gray-200 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
-                              {t('support.actions.title')}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {sorted.length === 0 ? (
-                            <tr>
-                              <td
-                                colSpan={yearDisplayHeaders.length + 1}
-                                className="px-3 py-8 text-center text-sm text-gray-500"
-                              >
-                                {globalActive
-                                  ? t('support.filters.noMatchGlobal')
-                                  : t('support.filters.noMatchLocal')}
-                              </td>
-                            </tr>
-                          ) : (
-                            sorted.map((row, i) => {
-                              const dataRowIndex = data ? data.rows.findIndex((r) => r === row) : -1;
-                              const manual = dataRowIndex >= 0 && isManualRow(row);
-                              const fileImported = dataRowIndex >= 0 && isFileImportedSupportRow(row);
-                              const ignored = isRowIgnoredForSoutienTotals(row, soutienIgnoreHeader);
-                              return (
-                                <tr
-                                  key={`${group.yearKey}-${dataRowIndex}-${i}`}
-                                  className={`border-b border-gray-100 hover:bg-gray-50 ${ignored ? 'opacity-65' : ''}`}
-                                >
-                                  {yearDisplayHeaders.map((header) => (
-                                    <td key={header} className="px-3 py-2 text-gray-800 whitespace-nowrap">
-                                      {/^projet$/i.test(header) ? (
-                                        dataRowIndex >= 0 ? (
-                                          <ProjetSelectCell
-                                            rawId={row[header] ?? ''}
-                                            projects={projects}
-                                            disabled={csvWriteLoading}
-                                            onChange={(id) => void handleSetProjetRow(dataRowIndex, id)}
-                                          />
-                                        ) : (
-                                          <ProjetDisplayCell rawId={row[header] ?? ''} projects={projects} />
-                                        )
-                                      ) : (
-                                        soutienCellDisplay(
-                                          header,
-                                          row[header] ?? '',
-                                          row,
-                                          displayCurrency,
-                                          amountColumnHeader,
-                                          currencyColumnHeader,
-                                          amountGbpHeader
-                                        )
-                                      )}
-                                    </td>
-                                  ))}
-                                  <td className="px-2 py-2 whitespace-nowrap bg-gray-50/90 sticky right-0 z-[1] border-l border-gray-100 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
-                                    {manual && dataRowIndex >= 0 ? (
-                                      <div className="flex flex-wrap gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => openEditModal(dataRowIndex)}
-                                          disabled={csvWriteLoading || editOpen}
-                                          className="rounded border border-blue-600 bg-white px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
-                                        >
-                                          {t('support.actions.edit')}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => void handleDeleteManualRow(dataRowIndex)}
-                                          disabled={csvWriteLoading}
-                                          className="rounded border border-red-600 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
-                                        >
-                                          {t('support.actions.delete')}
-                                        </button>
-                                      </div>
-                                    ) : fileImported && dataRowIndex >= 0 ? (
-                                      <div className="flex flex-wrap gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={() => void handleToggleSoutienIgnoreRow(dataRowIndex)}
-                                          disabled={csvWriteLoading}
-                                          className={`rounded border px-2 py-1 text-xs font-medium disabled:opacity-50 ${
-                                            ignored
-                                              ? 'border-amber-600 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                                              : 'border-gray-500 bg-white text-gray-800 hover:bg-gray-100'
-                                          }`}
-                                        >
-                                          {ignored ? t('support.actions.reactivate') : t('support.actions.ignore')}
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <span className="text-gray-400 text-xs">—</span>
-                                    )}
+                                  </th>
+                                ))}
+                                <th className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap bg-gray-100 sticky right-0 z-20 border-l border-gray-200 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                                  {t('support.actions.title')}
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {sortedSupportRows.length === 0 ? (
+                                <tr>
+                                  <td
+                                    colSpan={tableDisplayHeaders.length + 1}
+                                    className="px-3 py-8 text-center text-sm text-gray-500"
+                                  >
+                                    {t('support.filters.noMatch')}
                                   </td>
                                 </tr>
-                              );
-                            })
-                          )}
-                        </tbody>
-                      </table>
+                              ) : (
+                                sortedSupportRows.map((row, i) => {
+                                  const dataRowIndex = data ? data.rows.findIndex((r) => r === row) : -1;
+                                  const manual = dataRowIndex >= 0 && isManualRow(row);
+                                  const fileImported = dataRowIndex >= 0 && isFileImportedSupportRow(row);
+                                  const ignored = isRowIgnoredForSoutienTotals(row, soutienIgnoreHeader);
+                                  return (
+                                    <tr
+                                      key={`soutien-row-${dataRowIndex}-${i}`}
+                                      className={`border-b border-gray-100 hover:bg-gray-50 ${ignored ? 'opacity-65' : ''}`}
+                                    >
+                                      {tableDisplayHeaders.map((header) => (
+                                        <td key={header} className="px-3 py-2 text-gray-800 whitespace-nowrap">
+                                          {/^projet$/i.test(header) ? (
+                                            dataRowIndex >= 0 ? (
+                                              <ProjetSelectCell
+                                                rawId={row[header] ?? ''}
+                                                projects={projects}
+                                                disabled={csvWriteLoading}
+                                                onChange={(id) => void handleSetProjetRow(dataRowIndex, id)}
+                                              />
+                                            ) : (
+                                              <ProjetDisplayCell rawId={row[header] ?? ''} projects={projects} />
+                                            )
+                                          ) : (
+                                            soutienCellDisplay(
+                                              header,
+                                              row[header] ?? '',
+                                              row,
+                                              displayCurrency,
+                                              amountColumnHeader,
+                                              currencyColumnHeader,
+                                              amountGbpHeader
+                                            )
+                                          )}
+                                        </td>
+                                      ))}
+                                      <td className="px-2 py-2 whitespace-nowrap bg-gray-50/90 sticky right-0 z-[1] border-l border-gray-100 shadow-[-4px_0_6px_-2px_rgba(0,0,0,0.06)]">
+                                        {manual && dataRowIndex >= 0 ? (
+                                          <div className="flex flex-wrap gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => openEditModal(dataRowIndex)}
+                                              disabled={csvWriteLoading || editOpen}
+                                              className="rounded border border-blue-600 bg-white px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                                            >
+                                              {t('support.actions.edit')}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleDeleteManualRow(dataRowIndex)}
+                                              disabled={csvWriteLoading}
+                                              className="rounded border border-red-600 bg-white px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                            >
+                                              {t('support.actions.delete')}
+                                            </button>
+                                          </div>
+                                        ) : fileImported && dataRowIndex >= 0 ? (
+                                          <div className="flex flex-wrap gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleToggleSoutienIgnoreRow(dataRowIndex)}
+                                              disabled={csvWriteLoading}
+                                              className={`rounded border px-2 py-1 text-xs font-medium disabled:opacity-50 ${
+                                                ignored
+                                                  ? 'border-amber-600 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                                                  : 'border-gray-500 bg-white text-gray-800 hover:bg-gray-100'
+                                              }`}
+                                            >
+                                              {ignored ? t('support.actions.reactivate') : t('support.actions.ignore')}
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <span className="text-gray-400 text-xs">—</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
                         </div>
                       </div>
                     </div>
-                    <footer className="mt-2 mx-4 mb-4 px-4 py-4 sm:py-5 rounded-lg border-2 border-slate-300 bg-gradient-to-b from-slate-50 to-slate-100/90 shadow-sm">
-                      <p className="text-xs font-medium uppercase tracking-wide text-slate-500 text-left mb-3">
-                        {t('support.footer.blockTotal', {
-                          label: group.year != null ? String(group.year) : `« ${group.sectionTitle} »`,
-                        })}
-                      </p>
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-6">
-                        <p className="text-sm text-gray-600 text-left shrink-0">
-                          <span className="font-medium text-gray-800">{t('support.footer.summary')}</span>
-                          <span className="text-gray-600">
-                            {' '}
-                            ({t('support.footer.counted', { count: sortedForSum.length })}
-                            {ignoredInSortedView > 0
-                              ? t('support.footer.ignoredExcluded', { count: ignoredInSortedView })
-                              : ''}
-                            {globalActive
-                              ? t('support.footer.globalSearch')
-                              : localFilterActive
-                                ? t('support.footer.tableFilter')
-                                : ''}
-                            )
-                          </span>
-                        </p>
-                        {(amountColumnHeader || amountGbpHeader) && yearTotal !== null && (
-                          <div className="text-right min-w-0 sm:max-w-[min(100%,28rem)]">
-                            <span className="block text-xs font-semibold uppercase tracking-wide text-slate-600 mb-1">
-                              {`Σ ${getDisplayCurrencyCode(displayCurrency)}`}
-                            </span>
-                            <span className="block text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums leading-tight">
-                              {formatDisplayAmount(yearTotal, displayCurrency)}
-                            </span>
-                          </div>
-                        )}
-                        {!amountColumnHeader && !amountGbpHeader && (
-                          <p className="text-sm text-gray-500 text-left sm:text-right sm:ml-auto">
-                            {t('support.footer.amountColumnsMissing')}
-                          </p>
-                        )}
-                      </div>
-                    </footer>
-                      </div>
-                    ) : null}
-                  </section>
-                );
-              })}
+                  </div>
+                </section>
               </>
             )}
           </div>
+          </section>
         )}
       </main>
 

@@ -33,6 +33,7 @@ const AccountBalanceImportPrepSection: React.FC<AccountBalanceImportPrepSectionP
     diskImportFirstLineAsData,
     setDiskImportFirstLineAsData,
     abColumnTargetUser,
+    abColumnTargetInferred,
     updateAbColumnTargetUser,
     mappingWizardActive,
     setMappingWizardActive,
@@ -315,6 +316,7 @@ const AccountBalanceImportPrepSection: React.FC<AccountBalanceImportPrepSectionP
                     const colNo = col.colIndex + 1;
                     const u = abColumnTargetUser[col.key];
                     const selectVal = u === undefined ? '__AUTO__' : u === '' ? '' : u;
+                    const inferred = abColumnTargetInferred[col.key] || col.label || '—';
                     return (
                       <div
                         key={col.key}
@@ -330,7 +332,9 @@ const AccountBalanceImportPrepSection: React.FC<AccountBalanceImportPrepSectionP
                           onChange={(e) => updateAbColumnTargetUser(col.key, e.target.value)}
                           aria-label={t('accountBalance.importPrep.mapColumnAria', { n: colNo })}
                         >
-                          <option value="__AUTO__">{t('accountBalance.importPrep.autoOption', { label: col.label || '—' })}</option>
+                          <option value="__AUTO__">
+                            {t('accountBalance.importPrep.autoOption', { inferred })}
+                          </option>
                           <option value="">{t('accountBalance.importPrep.ignoreOption')}</option>
                           {outputHeaderKeys.map((h) => (
                             <option key={h} value={h}>

@@ -4,6 +4,7 @@ import WorkingCurrenciesSettingsSection from '../components/Settings/WorkingCurr
 import ProjectsSection from '../components/Settings/ProjectsSection';
 import RecognisedDataSection from '../components/Settings/RecognisedDataSection';
 import MappingProfilesSection from '../components/Settings/MappingProfilesSection';
+import SupportModuleSettingsSection from '../components/Settings/SupportModuleSettingsSection';
 
 const ProfileSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -15,6 +16,7 @@ const ProfileSettings: React.FC = () => {
       <div className="mt-6 flex flex-col gap-8 w-full">
         <WorkingCurrenciesSettingsSection />
         <ProjectsSection />
+        <SupportModuleSettingsSection />
         <RecognisedDataSection />
         <MappingProfilesSection />
       </div>

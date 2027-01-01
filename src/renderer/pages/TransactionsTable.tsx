@@ -44,8 +44,16 @@ import {
 import { loadRecognisedAccountsFromStorage } from '../constants/recognisedAccountsStorage';
 import { loadAllRecognisedTypesFromStorage } from '../constants/recognisedTypesStorage';
 import { useProjectsFromStorage } from '../hooks/useProjectsFromStorage';
+import { projetLabelForId } from '../constants/projectsStorage';
 import { ProjetDisplayCell, ProjetSelectCell } from '../components/ProjetColumnCells';
 import { ResizableTableHeadCell } from '../components/Common/ResizableTableHeadCell';
+import ColumnValueFilter from '../components/Common/ColumnValueFilter';
+import {
+  hasAnyColumnValueFilter,
+  rowPassesColumnValueFilters,
+  uniqueValuesForColumn,
+  type ColumnValueFilters,
+} from '../utils/columnValueFilters';
 import {
   defaultEditColumnWidth,
   useResizableTableColumns,
@@ -70,7 +78,7 @@ const TX_VIEW_ALL_KEY = '__all__';
 /** Persistance de la période affichée (mois `YYYY-MM` ou {@link TX_VIEW_ALL_KEY}). */
 const TX_VIEW_PERIOD_STORAGE_KEY = 'transactions-table-view-period';
 const TX_TABLE_COL_WIDTHS_KEY = 'transactions-table-col-widths';
-/** Signatures des lignes de la dernière importation wizard (pour suppression rapide en édition). */
+/** Signatures des lignes de la dernière importation wizard (filtre rapide en édition). */
 const TX_LAST_IMPORT_SIGNATURES_KEY = 'transactions-last-import-signatures';
 
 function readLastImportSignatures(): string[] {
@@ -256,6 +264,8 @@ const TransactionsTable: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
   const [filterColumn, setFilterColumn] = useState<string>('__all__');
+  /** Filtre multi-valeurs par colonne (style Excel), comme sur la page Soutien. */
+  const [columnValueFilters, setColumnValueFilters] = useState<ColumnValueFilters>({});
   const [sortColumn, setSortColumn] = useState<string | null>('Index');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   /** Incrémenté après copie de fichiers vers Import ou vidage du dossier pour recharger le wizard. */
@@ -616,7 +626,52 @@ const TransactionsTable: React.FC = () => {
       return;
     }
     applyEditFilterSnapshot();
-  }, [editMode, filterText, filterColumn, sortColumn, sortDirection, applyEditFilterSnapshot]);
+  }, [
+    editMode,
+    filterText,
+    filterColumn,
+    columnValueFilters,
+    sortColumn,
+    sortDirection,
+    applyEditFilterSnapshot,
+  ]);
+
+  /**
+   * Lignes du scope courant après borne de dates (mois déjà chargé via loadViewScope).
+   * Base pour les listes de valeurs uniques (cascade Excel) et le pipeline de filtres.
+   */
+  const rowsInDateBounds = useMemo(() => {
+    if (!data?.rows) return [] as Record<string, string>[];
+    const stableFilter = editMode && editFilterRowSnapshot !== null;
+    const sourceRows = stableFilter ? editFilterRowSnapshot : data.rows;
+    const filterMinDate =
+      stableFilter && editFilterDateBounds ? editFilterDateBounds.minDate : minDate;
+    const filterMaxDate =
+      stableFilter && editFilterDateBounds ? editFilterDateBounds.maxDate : maxDate;
+    if (!dateColumn || filterMinDate == null || filterMaxDate == null) return sourceRows;
+    return sourceRows.filter((row) => {
+      const cellDate = parseDateFromCell(row[dateColumn] ?? '');
+      if (!cellDate) return false;
+      const ts = cellDate.getTime();
+      return ts >= filterMinDate.getTime() && ts <= filterMaxDate.getTime();
+    });
+  }, [
+    data?.rows,
+    editMode,
+    editFilterRowSnapshot,
+    editFilterDateBounds,
+    dateColumn,
+    minDate,
+    maxDate,
+  ]);
+
+  const uniqueValuesByColumn = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const h of displayHeaders) {
+      map[h] = uniqueValuesForColumn(rowsInDateBounds, h, columnValueFilters);
+    }
+    return map;
+  }, [displayHeaders, rowsInDateBounds, columnValueFilters]);
 
   const filteredRows = useMemo(() => {
     if (!data?.rows) return [];
@@ -629,9 +684,19 @@ const TransactionsTable: React.FC = () => {
       stableFilter && editFilterAnomalySnapshot
         ? editFilterAnomalySnapshot
         : transactionAnomalyByDataRowIndex;
+    const valueFiltersOn = hasAnyColumnValueFilter(columnValueFilters);
 
     return data.rows.filter((row, index) => {
       const rowForFilter = stableFilter ? (editFilterRowSnapshot[index] ?? row) : row;
+      if (dateColumn && filterMinDate != null && filterMaxDate != null) {
+        const cellDate = parseDateFromCell(rowForFilter[dateColumn] ?? '');
+        if (!cellDate) return false;
+        const ts = cellDate.getTime();
+        if (ts < filterMinDate.getTime() || ts > filterMaxDate.getTime()) return false;
+      }
+      if (valueFiltersOn && !rowPassesColumnValueFilters(rowForFilter, columnValueFilters)) {
+        return false;
+      }
       const q = filterText.trim().toLowerCase();
       const colSel =
         !editMode && filterColumn === ANOMALY_FILTER_COLUMN_KEY ? '__all__' : filterColumn;
@@ -652,18 +717,13 @@ const TransactionsTable: React.FC = () => {
           if (!cols.some((h) => (rowForFilter[h] ?? '').toLowerCase().includes(q))) return false;
         }
       }
-      if (dateColumn && filterMinDate != null && filterMaxDate != null) {
-        const cellDate = parseDateFromCell(rowForFilter[dateColumn] ?? '');
-        if (!cellDate) return false;
-        const t = cellDate.getTime();
-        if (t < filterMinDate.getTime() || t > filterMaxDate.getTime()) return false;
-      }
       return true;
     });
   }, [
     data,
     filterText,
     filterColumn,
+    columnValueFilters,
     editMode,
     editFilterRowSnapshot,
     editFilterAnomalySnapshot,
@@ -764,6 +824,8 @@ const TransactionsTable: React.FC = () => {
   ]);
 
   const [editShowAnomaliesOnly, setEditShowAnomaliesOnly] = useState(false);
+  /** Filtre édition : n’afficher que les lignes de la dernière importation wizard. */
+  const [editShowLastImportOnly, setEditShowLastImportOnly] = useState(false);
   /** Lignes à garder visibles avec le filtre « anomalies seulement » après correction ; réinitialisé uniquement à la sortie du mode édition. */
   const [anomalyFilterStickyIndices, setAnomalyFilterStickyIndices] = useState<Set<number>>(
     () => new Set()
@@ -771,7 +833,10 @@ const TransactionsTable: React.FC = () => {
   const prevAnomalyMapForFilterRef = useRef<Map<number, string>>(new Map());
 
   useEffect(() => {
-    if (!editMode) setEditShowAnomaliesOnly(false);
+    if (!editMode) {
+      setEditShowAnomaliesOnly(false);
+      setEditShowLastImportOnly(false);
+    }
   }, [editMode]);
 
   useEffect(() => {
@@ -816,23 +881,49 @@ const TransactionsTable: React.FC = () => {
     return map;
   }, [data?.rows]);
 
+  const lastImportDataRowIndices = useMemo(() => {
+    const indices = new Set<number>();
+    if (!data?.rows?.length) return indices;
+    const signatures = new Set(readLastImportSignatures());
+    if (signatures.size === 0) return indices;
+    data.rows.forEach((row, i) => {
+      const sig = rowSignature(sourceRowToValidRowForSignature(row, data.headers), {
+        accountAliasLookup,
+      });
+      if (signatures.has(sig)) indices.add(i);
+    });
+    return indices;
+  }, [data, accountAliasLookup]);
+
   const displayRows = useMemo(() => {
-    if (!editMode || !editShowAnomaliesOnly) return sortedRows;
+    if (!editMode) return sortedRows;
+    const needAnomaly = editShowAnomaliesOnly;
+    const needLastImport = editShowLastImportOnly;
+    if (!needAnomaly && !needLastImport) return sortedRows;
     return sortedRows.filter((row) => {
       const dataRowIndex = dataRowIndexByRef.get(row) ?? -1;
       if (dataRowIndex < 0) return false;
-      return (
-        transactionAnomalyByDataRowIndex.has(dataRowIndex) ||
-        anomalyFilterStickyIndices.has(dataRowIndex)
-      );
+      if (
+        needAnomaly &&
+        !transactionAnomalyByDataRowIndex.has(dataRowIndex) &&
+        !anomalyFilterStickyIndices.has(dataRowIndex)
+      ) {
+        return false;
+      }
+      if (needLastImport && !lastImportDataRowIndices.has(dataRowIndex)) {
+        return false;
+      }
+      return true;
     });
   }, [
     editMode,
     editShowAnomaliesOnly,
+    editShowLastImportOnly,
     sortedRows,
     dataRowIndexByRef,
     transactionAnomalyByDataRowIndex,
     anomalyFilterStickyIndices,
+    lastImportDataRowIndices,
   ]);
 
   const tableScrollRef = useRef<HTMLDivElement>(null);
@@ -857,6 +948,29 @@ const TransactionsTable: React.FC = () => {
       setSortDirection('asc');
     }
   };
+
+  const handleSortDirection = useCallback((header: string, direction: 'asc' | 'desc') => {
+    setSortColumn(header);
+    setSortDirection(direction);
+  }, []);
+
+  const columnValueFilterLabel = useCallback(
+    (column: string, raw: string) => {
+      if (/^projet$/i.test(column)) {
+        return projetLabelForId(projects, raw) || raw || t('columnValueFilter.blank');
+      }
+      if (/^account$/i.test(column) || /compte/i.test(column)) {
+        return accountLabelFromSource(raw) || raw;
+      }
+      if (/date/i.test(column)) {
+        return formatDateDDMMYYYY(raw) || raw;
+      }
+      return raw;
+    },
+    [projects, t]
+  );
+
+  const valueFiltersActive = hasAnyColumnValueFilter(columnValueFilters);
 
   const handleOpenAnomalyReport = async () => {
     const api = (window as unknown as { electronAPI?: { openAnomalyReport: () => Promise<{ success: boolean; error?: string }> } }).electronAPI;
@@ -979,6 +1093,7 @@ const TransactionsTable: React.FC = () => {
     setRowsToDelete(new Set());
     setSaveMessage(null);
     setEditShowAnomaliesOnly(false);
+    setEditShowLastImportOnly(false);
     setAnomalyFilterStickyIndices(new Set());
   }, []);
 
@@ -994,6 +1109,7 @@ const TransactionsTable: React.FC = () => {
   const applyViewPeriodChange = useCallback(
     async (periodKey: string) => {
       setPendingPeriodKey(null);
+      setColumnValueFilters({});
       const loaded = await loadViewScope(periodKey);
       if (editMode) {
         resetEditSessionUi();
@@ -1195,36 +1311,21 @@ const TransactionsTable: React.FC = () => {
     });
   }, [visibleDataRowIndices]);
 
-  const handleMarkLastImportForDelete = useCallback(() => {
-    if (!data?.rows?.length) {
-      setSaveMessage(t('transactions.edit.deleteLastImportNone'));
+  const handleToggleLastImportFilter = useCallback(() => {
+    if (editShowLastImportOnly) {
+      setEditShowLastImportOnly(false);
+      setSaveMessage(null);
       return;
     }
-    const signatures = new Set(readLastImportSignatures());
-    if (signatures.size === 0) {
-      setSaveMessage(t('transactions.edit.deleteLastImportNone'));
+    if (lastImportDataRowIndices.size === 0) {
+      setSaveMessage(t('transactions.edit.showLastImportNone'));
       return;
     }
-    const matchIndices: number[] = [];
-    data.rows.forEach((row, i) => {
-      const sig = rowSignature(sourceRowToValidRowForSignature(row, data.headers), {
-        accountAliasLookup,
-      });
-      if (signatures.has(sig)) matchIndices.push(i);
-    });
-    if (matchIndices.length === 0) {
-      setSaveMessage(t('transactions.edit.deleteLastImportNone'));
-      return;
-    }
-    setRowsToDelete((prev) => {
-      const next = new Set(prev);
-      for (const i of matchIndices) next.add(i);
-      return next;
-    });
+    setEditShowLastImportOnly(true);
     setSaveMessage(
-      t('transactions.edit.deleteLastImportMarked', { count: matchIndices.length })
+      t('transactions.edit.showLastImportFiltered', { count: lastImportDataRowIndices.size })
     );
-  }, [data, accountAliasLookup, t]);
+  }, [editShowLastImportOnly, lastImportDataRowIndices, t]);
 
   const handleToggleExcludeAnomaly = useCallback((dataRowIndex: number) => {
     setData((prev) => {
@@ -1566,12 +1667,19 @@ const TransactionsTable: React.FC = () => {
                         {editMode && (
                           <button
                             type="button"
-                            onClick={handleMarkLastImportForDelete}
+                            onClick={handleToggleLastImportFilter}
                             disabled={!data?.rows?.length}
-                            title={t('transactions.edit.deleteLastImportTitle')}
-                            className="rounded border border-red-300 bg-white px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                            title={t('transactions.edit.showLastImportTitle')}
+                            aria-pressed={editShowLastImportOnly}
+                            className={`rounded border px-3 py-1.5 text-sm font-medium disabled:opacity-50 ${
+                              editShowLastImportOnly
+                                ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                                : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+                            }`}
                           >
-                            {t('transactions.edit.deleteLastImport')}
+                            {editShowLastImportOnly
+                              ? t('transactions.edit.showLastImportClear')
+                              : t('transactions.edit.showLastImport')}
                           </button>
                         )}
                       </div>
@@ -1723,6 +1831,15 @@ const TransactionsTable: React.FC = () => {
                   </button>
                 )}
               </div>
+              {valueFiltersActive ? (
+                <button
+                  type="button"
+                  onClick={() => setColumnValueFilters({})}
+                  className="text-sm text-blue-700 hover:text-blue-900 underline whitespace-nowrap"
+                >
+                  {t('transactions.filters.clearValueFilters')}
+                </button>
+              ) : null}
               <span className="text-gray-500 text-sm">
                 {t('transactions.filters.rowCount', { filtered: filteredRows.length, total: data.rows.length })}
               </span>
@@ -1797,28 +1914,68 @@ const TransactionsTable: React.FC = () => {
                           onClick={() => handleSort(h)}
                           className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap cursor-pointer select-none hover:bg-gray-200 transition-colors overflow-hidden"
                         >
-                          <span className="inline-flex items-center gap-1">
-                            {h}
-                            {sortColumn === h && (
-                              <span className="text-blue-600" aria-label={sortDirection === 'asc' ? t('transactions.table.sortAsc') : t('transactions.table.sortDesc')}>
-                                {sortDirection === 'asc' ? '↑' : '↓'}
-                              </span>
-                            )}
+                          <span className="inline-flex items-center gap-0.5 min-w-0 max-w-full">
+                            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                              {h}
+                              {sortColumn === h && (
+                                <span
+                                  className="text-blue-600 shrink-0"
+                                  aria-label={
+                                    sortDirection === 'asc'
+                                      ? t('transactions.table.sortAsc')
+                                      : t('transactions.table.sortDesc')
+                                  }
+                                >
+                                  {sortDirection === 'asc' ? '↑' : '↓'}
+                                </span>
+                              )}
+                            </span>
+                            <ColumnValueFilter
+                              column={h}
+                              uniqueValues={uniqueValuesByColumn[h] ?? []}
+                              filters={columnValueFilters}
+                              onChange={setColumnValueFilters}
+                              getLabel={(raw) => columnValueFilterLabel(h, raw)}
+                              onSortAsc={() => handleSortDirection(h, 'asc')}
+                              onSortDesc={() => handleSortDirection(h, 'desc')}
+                              disabled={saveLoading}
+                            />
                           </span>
                         </ResizableTableHeadCell>
                       ) : (
                         <th
                           key={h}
-                          onClick={() => handleSort(h)}
-                          className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap cursor-pointer select-none hover:bg-gray-200 transition-colors"
+                          className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap select-none hover:bg-gray-200 transition-colors"
                         >
-                          <span className="inline-flex items-center gap-1">
-                            {h}
-                            {sortColumn === h && (
-                              <span className="text-blue-600" aria-label={sortDirection === 'asc' ? t('transactions.table.sortAsc') : t('transactions.table.sortDesc')}>
-                                {sortDirection === 'asc' ? '↑' : '↓'}
-                              </span>
-                            )}
+                          <span className="inline-flex items-center gap-0.5 min-w-0 max-w-full">
+                            <button
+                              type="button"
+                              onClick={() => handleSort(h)}
+                              className="inline-flex items-center gap-1 min-w-0 text-left font-semibold text-gray-700 hover:text-gray-900 cursor-pointer"
+                            >
+                              <span className="truncate">{h}</span>
+                              {sortColumn === h && (
+                                <span
+                                  className="text-blue-600 shrink-0"
+                                  aria-label={
+                                    sortDirection === 'asc'
+                                      ? t('transactions.table.sortAsc')
+                                      : t('transactions.table.sortDesc')
+                                  }
+                                >
+                                  {sortDirection === 'asc' ? '↑' : '↓'}
+                                </span>
+                              )}
+                            </button>
+                            <ColumnValueFilter
+                              column={h}
+                              uniqueValues={uniqueValuesByColumn[h] ?? []}
+                              filters={columnValueFilters}
+                              onChange={setColumnValueFilters}
+                              getLabel={(raw) => columnValueFilterLabel(h, raw)}
+                              onSortAsc={() => handleSortDirection(h, 'asc')}
+                              onSortDesc={() => handleSortDirection(h, 'desc')}
+                            />
                           </span>
                         </th>
                       )
@@ -2025,11 +2182,13 @@ const TransactionsTable: React.FC = () => {
             </div>
             <div className="shrink-0 px-3 py-2 border-t border-gray-200 bg-gray-50 text-gray-500 text-xs">
               {t('transactions.table.footerRows', { count: displayRows.length })}
-              {editMode && editShowAnomaliesOnly
-                ? t('transactions.table.footerAnomaliesOnly', { sorted: sortedRows.length })
-                : filterText
-                  ? t('transactions.table.footerFiltered', { total: data.rows.length })
-                  : ''}
+              {editMode && editShowLastImportOnly
+                ? t('transactions.table.footerLastImportOnly', { sorted: sortedRows.length })
+                : editMode && editShowAnomaliesOnly
+                  ? t('transactions.table.footerAnomaliesOnly', { sorted: sortedRows.length })
+                  : filterText || valueFiltersActive
+                    ? t('transactions.table.footerFiltered', { total: data.rows.length })
+                    : ''}
             </div>
           </div>
         )}

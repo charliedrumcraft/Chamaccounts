@@ -13,7 +13,13 @@ import {
   type AccountFiatCurrency,
   type BalanceRow,
 } from './AccountBalanceCSVService';
+import {
+  inferAccountBalanceColumnTarget,
+  type AccountHeaderAliasEntry,
+} from '@/shared/accountBalanceCodes';
 import type { RecognisedAccountEntry } from '../constants/recognisedAccountsStorage';
+
+export { inferAccountBalanceColumnTarget };
 
 export interface AbImportWizardColumn {
   key: string;
@@ -76,7 +82,8 @@ export function abWizardColumnSamplePreview(
  */
 export function firstLineLooksLikeAccountBalanceHeader(
   firstLineValues: string[],
-  secondLineValues: string[] | null
+  secondLineValues: string[] | null,
+  accountEntries?: readonly AccountHeaderAliasEntry[]
 ): boolean {
   const cells = firstLineValues.map((v) => normalizeHeader(v));
   if (cells.length === 0 || cells.every((c) => c === '')) return false;
@@ -90,7 +97,7 @@ export function firstLineLooksLikeAccountBalanceHeader(
 
   const hasDateHeader = cells.some(cellIsDateHeader);
   const accountHeaderCount = cells.filter(
-    (c) => c && AccountBalanceCSVService.resolveAccountHeaderToCode(c)
+    (c) => c && AccountBalanceCSVService.resolveAccountHeaderToCode(c, accountEntries)
   ).length;
 
   const firstCell = cells[0] ?? '';
@@ -147,7 +154,8 @@ function parseFileForWizard(
   content: string,
   fileName: string,
   delimiter: string,
-  parseOptions?: AbImportWizardParseOptions
+  parseOptions?: AbImportWizardParseOptions,
+  accountEntries?: readonly AccountHeaderAliasEntry[]
 ): AbImportWizardModel {
   const columns: AbImportWizardColumn[] = [];
   const rows: AbImportWizardRawRow[] = [];
@@ -162,7 +170,11 @@ function parseFileForWizard(
     useFirstLineAsHeader = false;
     dataStartIndex = 0;
   } else {
-    useFirstLineAsHeader = firstLineLooksLikeAccountBalanceHeader(firstLineValues, secondLineValues);
+    useFirstLineAsHeader = firstLineLooksLikeAccountBalanceHeader(
+      firstLineValues,
+      secondLineValues,
+      accountEntries
+    );
     dataStartIndex = useFirstLineAsHeader ? 1 : 0;
   }
 
@@ -214,14 +226,15 @@ export function mergeAbImportWizardModels(a: AbImportWizardModel, b: AbImportWiz
  */
 export function buildAbImportWizardModelFromClipboardText(
   raw: string,
-  parseOptions?: AbImportWizardParseOptions
+  parseOptions?: AbImportWizardParseOptions,
+  accountEntries?: readonly AccountHeaderAliasEntry[]
 ): AbImportWizardModel | null {
   const content = raw.replace(/^\uFEFF/, '').trim();
   if (!content) return null;
   const firstLine = content.split(/\r?\n/)[0] ?? '';
   const delim = detectDelimiterForWizardFirstLine(firstLine);
   const virtualName = `Presse-papiers_${Date.now()}.txt`;
-  const model = parseFileForWizard(content, virtualName, delim, parseOptions);
+  const model = parseFileForWizard(content, virtualName, delim, parseOptions, accountEntries);
   return model.rows.length > 0 ? model : null;
 }
 
@@ -230,7 +243,8 @@ export async function loadAccountBalanceImportWizardModel(
     readDirectory: (p: string) => Promise<{ success: boolean; data?: string[]; error?: string }>;
     readFile: (p: string) => Promise<{ success: boolean; data?: string; error?: string }>;
   },
-  parseOptions?: AbImportWizardParseOptions
+  parseOptions?: AbImportWizardParseOptions,
+  accountEntries?: readonly AccountHeaderAliasEntry[]
 ): Promise<AbImportWizardModel | null> {
   const dirResult = await api.readDirectory(ACCOUNT_BALANCE_IMPORT_DIR);
   if (!dirResult.success || !dirResult.data?.length) return null;
@@ -250,7 +264,7 @@ export async function loadAccountBalanceImportWizardModel(
     if (!read.success || read.data === undefined) continue;
     const firstLine = read.data.split(/\r?\n/)[0] ?? '';
     const delim = detectDelimiterForWizardFirstLine(firstLine);
-    const { columns, rows } = parseFileForWizard(read.data, file, delim, parseOptions);
+    const { columns, rows } = parseFileForWizard(read.data, file, delim, parseOptions, accountEntries);
     allColumns.push(...columns);
     allRows.push(...rows);
   }
@@ -265,14 +279,21 @@ export function buildImportRecordFromRawRow(
   columns: AbImportWizardColumn[],
   rawCellOverrides: Record<string, Record<string, string>>,
   /** Cible d’en-tête (DATE, nom de compte Paramètres…) par clé de colonne ; '' = ignorer la colonne. */
-  columnTargetByColKey?: Record<string, string>
+  columnTargetByColKey?: Record<string, string>,
+  /** Comptes reconnus (nom + alias) pour l’inférence Auto des en-têtes. */
+  accountEntries?: readonly AccountHeaderAliasEntry[]
 ): Record<string, string> {
   const rec: Record<string, string> = {};
   const fileCols = columns.filter((c) => c.fileName === row.sourceFile).sort((a, b) => a.colIndex - b.colIndex);
   for (const col of fileCols) {
     const mapped = columnTargetByColKey?.[col.key];
     if (mapped === '') continue;
-    const headerKey = mapped !== undefined && mapped !== '' ? mapped : col.label;
+    const headerKey =
+      mapped !== undefined && mapped !== ''
+        ? mapped
+        : accountEntries?.length
+          ? inferAccountBalanceColumnTarget(col.label, accountEntries)
+          : col.label;
     const raw = row.values[col.colIndex] ?? '';
     const ov = rawCellOverrides[row.id]?.[col.key];
     const val = ov !== undefined ? ov : raw;
@@ -283,7 +304,10 @@ export function buildImportRecordFromRawRow(
   return rec;
 }
 
-export function balanceRowFromImportRecord(record: Record<string, string>): BalanceRow | null {
+export function balanceRowFromImportRecord(
+  record: Record<string, string>,
+  accountEntries?: readonly AccountHeaderAliasEntry[]
+): BalanceRow | null {
   const headers = Object.keys(record);
   if (headers.length === 0) return null;
   const { key: dateKey } = detectDateColumn(headers, [record]);
@@ -295,7 +319,7 @@ export function balanceRowFromImportRecord(record: Record<string, string>): Bala
   const balances: Record<string, number> = {};
   for (const header of headers) {
     if (!header || header === dateKey) continue;
-    const code = AccountBalanceCSVService.resolveAccountHeaderToCode(header);
+    const code = AccountBalanceCSVService.resolveAccountHeaderToCode(header, accountEntries);
     if (!code) continue;
     const rawValue = record[header];
     const amount = AccountBalanceCSVService.parseBalanceAmount(rawValue);
@@ -348,7 +372,10 @@ export function balanceRowFromMappedDisplayRecord(
   return { date: startOfDay(d), balances };
 }
 
-export function rawRowQuickWarnings(record: Record<string, string>): string[] {
+export function rawRowQuickWarnings(
+  record: Record<string, string>,
+  accountEntries?: readonly AccountHeaderAliasEntry[]
+): string[] {
   const msgs: string[] = [];
   const headers = Object.keys(record);
   const { key: dateKey } = detectDateColumn(headers, [record]);
@@ -357,7 +384,7 @@ export function rawRowQuickWarnings(record: Record<string, string>): string[] {
   } else if (!AccountBalanceCSVService.parseBalanceDateInput(String(record[dateKey]))) {
     msgs.push('Date invalide ou illisible.');
   }
-  const br = balanceRowFromImportRecord(record);
+  const br = balanceRowFromImportRecord(record, accountEntries);
   if (!br && msgs.length === 0) msgs.push('Aucun solde de compte reconnu sur cette ligne.');
   return msgs;
 }

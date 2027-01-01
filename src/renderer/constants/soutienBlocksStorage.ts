@@ -5,8 +5,6 @@ export type SoutienBlocksPersisted = {
   titleTotalsExpanded: boolean;
   /** Bloc « sommes par projet » (développé par défaut si absent du stockage). */
   projectTotalsExpanded?: boolean;
-  /** Clés = yearKey (`y2024`, `yunknown`, `all`, …) ; true = développé, false = replié. */
-  yearBlocks: Record<string, boolean>;
 };
 
 export function readSoutienBlocksFromStorage(): SoutienBlocksPersisted | null {
@@ -20,14 +18,7 @@ export function readSoutienBlocksFromStorage(): SoutienBlocksPersisted | null {
       typeof obj.titleTotalsExpanded === 'boolean' ? obj.titleTotalsExpanded : true;
     const projectTotalsExpanded =
       typeof obj.projectTotalsExpanded === 'boolean' ? obj.projectTotalsExpanded : true;
-    const rawYears = obj.yearBlocks;
-    const yearBlocks: Record<string, boolean> = {};
-    if (rawYears && typeof rawYears === 'object' && !Array.isArray(rawYears)) {
-      for (const [k, v] of Object.entries(rawYears)) {
-        if (typeof v === 'boolean') yearBlocks[k] = v;
-      }
-    }
-    return { titleTotalsExpanded, projectTotalsExpanded, yearBlocks };
+    return { titleTotalsExpanded, projectTotalsExpanded };
   } catch {
     return null;
   }

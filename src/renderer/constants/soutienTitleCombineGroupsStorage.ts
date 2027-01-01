@@ -1,84 +1,73 @@
-/** Regroupements de libellés TITLE pour le tableau « totaux par titre » (page Soutien). */
-export const SOUTIEN_TITLE_COMBINE_STORAGE_KEY = 'chamaccounts-soutien-title-combine';
+/**
+ * Cache localStorage + persistance profil (AppState/soutien_title_combine.json).
+ */
 
-export type SoutienTitleCombineGroup = {
-  id: string;
-  /** Nom affiché pour la ligne combinée dans le tableau. */
-  label: string;
-  /** Libellés TITLE exacts (comme dans les données) à additionner. */
-  titles: string[];
+import {
+  DEFAULT_SOUTIEN_TITLE_COMBINE,
+  SOUTIEN_TITLE_COMBINE_STORAGE_KEY,
+  parseSoutienTitleCombinePersisted,
+  rebalanceTitleCombineGroups,
+  type SoutienTitleCombineGroup,
+  type SoutienTitleCombinePersisted,
+} from '@/shared/soutienTitleCombine';
+import {
+  loadSoutienTitleCombineFromProfile,
+  saveSoutienTitleCombineToProfile,
+} from '../services/soutienTitleCombineService';
+
+export {
+  SOUTIEN_TITLE_COMBINE_STORAGE_KEY,
+  rebalanceTitleCombineGroups,
+  type SoutienTitleCombineGroup,
+  type SoutienTitleCombinePersisted,
 };
-
-export type SoutienTitleCombinePersisted = {
-  /** Si false, le tableau affiche chaque titre séparément (agrégation brute). */
-  applyCombine: boolean;
-  groups: SoutienTitleCombineGroup[];
-  /** Panneau d’édition des regroupements : développé (true) ou replié pour gagner de la place. */
-  regroupementPanelExpanded: boolean;
-};
-
-function isNonEmptyString(x: unknown): x is string {
-  return typeof x === 'string' && x.trim().length > 0;
-}
-
-function isTitleCombineGroup(x: unknown): x is SoutienTitleCombineGroup {
-  if (typeof x !== 'object' || x === null) return false;
-  const o = x as Record<string, unknown>;
-  if (!isNonEmptyString(o.id)) return false;
-  if (typeof o.label !== 'string') return false;
-  if (!Array.isArray(o.titles)) return false;
-  if (!o.titles.every((t) => typeof t === 'string')) return false;
-  return true;
-}
 
 export function readSoutienTitleCombineFromStorage(): SoutienTitleCombinePersisted | null {
   try {
     const raw = localStorage.getItem(SOUTIEN_TITLE_COMBINE_STORAGE_KEY);
     if (!raw) return null;
-    const p = JSON.parse(raw) as unknown;
-    if (typeof p !== 'object' || p === null) return null;
-    const obj = p as Record<string, unknown>;
-    const applyCombine = typeof obj.applyCombine === 'boolean' ? obj.applyCombine : true;
-    const regroupementPanelExpanded =
-      typeof obj.regroupementPanelExpanded === 'boolean' ? obj.regroupementPanelExpanded : true;
-    const rawGroups = obj.groups;
-    const groups: SoutienTitleCombineGroup[] = [];
-    if (Array.isArray(rawGroups)) {
-      for (const g of rawGroups) {
-        if (isTitleCombineGroup(g)) {
-          groups.push({
-            id: g.id.trim(),
-            label: g.label,
-            titles: [...new Set(g.titles.map((t) => t.trim()).filter((t) => t.length > 0))],
-          });
-        }
-      }
-    }
-    return { applyCombine, groups, regroupementPanelExpanded };
+    return parseSoutienTitleCombinePersisted(JSON.parse(raw) as unknown);
   } catch {
     return null;
   }
 }
 
+/**
+ * Persiste les regroupements : cache localStorage immédiat + AppState/soutien_title_combine.json (IPC).
+ */
 export function writeSoutienTitleCombineToStorage(state: SoutienTitleCombinePersisted): void {
+  const cleaned = parseSoutienTitleCombinePersisted(state);
   try {
-    localStorage.setItem(SOUTIEN_TITLE_COMBINE_STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(SOUTIEN_TITLE_COMBINE_STORAGE_KEY, JSON.stringify(cleaned));
   } catch {
     /* ignore */
   }
+  void saveSoutienTitleCombineToProfile(cleaned);
 }
 
-/** Retire les titres choisis dans un groupe des autres groupes (un titre → un seul groupe). */
-export function rebalanceTitleCombineGroups(
-  groups: SoutienTitleCombineGroup[],
-  changedGroupId: string,
-  nextTitlesForChanged: string[]
-): SoutienTitleCombineGroup[] {
-  const reserved = new Set(nextTitlesForChanged.map((t) => t.trim()).filter(Boolean));
-  return groups.map((g) => {
-    if (g.id === changedGroupId) {
-      return { ...g, titles: [...reserved] };
+/**
+ * Charge AppState/soutien_title_combine.json (migration auto côté main si besoin) → cache LS.
+ * @returns true si le cache local a changé.
+ */
+export async function hydrateSoutienTitleCombineFromProfileFile(): Promise<boolean> {
+  const before = JSON.stringify(
+    readSoutienTitleCombineFromStorage() ?? {
+      ...DEFAULT_SOUTIEN_TITLE_COMBINE,
+      groups: [],
     }
-    return { ...g, titles: g.titles.filter((t) => !reserved.has(t.trim())) };
-  });
+  );
+  const fromProfile = await loadSoutienTitleCombineFromProfile();
+  const after = JSON.stringify(fromProfile);
+  if (before === after) return false;
+  try {
+    localStorage.setItem(SOUTIEN_TITLE_COMBINE_STORAGE_KEY, after);
+  } catch {
+    return false;
+  }
+  try {
+    window.dispatchEvent(new Event('chamaccounts-soutien-title-combine-changed'));
+  } catch {
+    /* ignore */
+  }
+  return true;
 }

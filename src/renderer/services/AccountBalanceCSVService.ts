@@ -37,6 +37,7 @@ export const ACCOUNT_CODE_TO_LABEL: Record<string, string> = {
   N26FR: 'N26FR',
   N26DE: 'N26DE',
   REV_GBP: 'REV GBP',
+  'REV GBP S': 'REV GBP S',
   REV_EUR: 'REV EUR',
   REV_CHF: 'REV CHF',
   ADVZ: 'Advanzia',
@@ -90,6 +91,7 @@ const DEFAULT_ACCOUNT_COLORS: Record<string, string> = {
   N26FR: '#059669',
   N26DE: '#10b981',
   REV_GBP: '#7c3aed',
+  'REV GBP S': '#6d28d9',
   REV_EUR: '#8b5cf6',
   REV_CHF: '#a78bfa',
   ADVZ: '#2563eb',
@@ -401,8 +403,11 @@ export class AccountBalanceCSVService {
     return null;
   }
 
-  static resolveAccountHeaderToCode(header: string | undefined): string | undefined {
-    return resolveAccountHeaderToCodeShared(header);
+  static resolveAccountHeaderToCode(
+    header: string | undefined,
+    accountEntries?: readonly { name: string; aliases?: readonly string[] }[]
+  ): string | undefined {
+    return resolveAccountHeaderToCodeShared(header, accountEntries);
   }
 
   /**

@@ -14,6 +14,7 @@ export const GUIDED_TOUR_STEPS: GuidedTourStep[] = [
   { id: 'projects', i18nKey: 'projects', path: '/profile', highlight: 'settings-projects' },
   { id: 'data-format', i18nKey: 'dataFormat', path: '/profile' },
   { id: 'dashboard', i18nKey: 'dashboard', path: '/', highlight: 'nav-/' },
+  { id: 'analyses', i18nKey: 'analyses', path: '/analyses', highlight: 'nav-/analyses' },
   { id: 'transactions', i18nKey: 'transactions', path: '/transactions', highlight: 'nav-/transactions' },
   {
     id: 'account-balance',
@@ -46,6 +47,7 @@ export const GUIDED_TOUR_QUICK_STEPS: GuidedTourStep[] = [
     highlight: 'transactions-import-module',
   },
   { id: 'quick-dashboard', i18nKey: 'quickDashboard', path: '/', highlight: 'nav-/' },
+  { id: 'quick-analyses', i18nKey: 'quickAnalyses', path: '/analyses', highlight: 'nav-/analyses' },
   { id: 'quick-finish', i18nKey: 'quickFinish', path: '/' },
 ];
 
@@ -137,6 +139,7 @@ const STEP_PARAGRAPHS: Record<string, ParagraphSpec[]> = {
   outputTypes: [{ key: 'p1' }],
   projects: [{ key: 'p1' }, { key: 'p2', className: 'mt-2' }],
   dashboard: [{ key: 'p1' }, { key: 'p2', className: 'mt-2 text-sm text-gray-600' }],
+  analyses: [{ key: 'p1' }, { key: 'p2', className: 'mt-2 text-sm text-gray-600' }],
   transactions: [{ key: 'p1' }],
   accountBalance: [{ key: 'p1' }],
   monthlyAccounting: [{ key: 'p1' }],
@@ -147,6 +150,7 @@ const STEP_PARAGRAPHS: Record<string, ParagraphSpec[]> = {
   quickProfile: [{ key: 'p1' }, { key: 'p2', className: 'mt-2 text-sm text-gray-600' }],
   quickImport: [{ key: 'p1' }, { key: 'p2', className: 'mt-2 text-sm text-gray-600' }],
   quickDashboard: [{ key: 'p1' }],
+  quickAnalyses: [{ key: 'p1' }],
   quickFinish: [{ key: 'p1' }, { key: 'p2', className: 'mt-2 text-sm text-gray-600' }],
 };
 

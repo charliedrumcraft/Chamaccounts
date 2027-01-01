@@ -20,6 +20,7 @@ import {
   type ImportWizardModel,
   type ImportWizardResultField,
   type PrepTableColDef,
+  withRecognisedColumnHints,
 } from '../services/mappingWizardService';
 import { detectAnomalies, EXCLUDE_ANOMALY_COLUMN } from '../services/AnomalyDetectionService';
 import { rowSignature, type ValidRow } from '@/shared/transactionsImportCore';
@@ -190,9 +191,9 @@ export function useTransactionsImportPrepWizard(options: {
     }
     setImportWizardLoading(true);
     try {
-      const parseOpts: ImportWizardParseOptions | undefined = diskImportFirstLineAsData
-        ? { firstLineAsData: true }
-        : undefined;
+      const parseOpts = withRecognisedColumnHints(
+        diskImportFirstLineAsData ? { firstLineAsData: true } : undefined
+      );
       const model = await loadImportWizardModel(api, parseOpts);
       setImportWizardModel(model);
       if (model) {
@@ -910,7 +911,10 @@ export function useTransactionsImportPrepWizard(options: {
 
   const applyImportWizardClipboardPaste = useCallback(
     (raw: string, parseOptions?: ImportWizardParseOptions) => {
-      const pasted = buildImportWizardModelFromClipboardText(raw, parseOptions);
+      const pasted = buildImportWizardModelFromClipboardText(
+        raw,
+        withRecognisedColumnHints(parseOptions)
+      );
       if (!pasted?.rows.length) {
         setImportWizardMessage(t('transactions.importPrep.pasteEmpty'));
         return;

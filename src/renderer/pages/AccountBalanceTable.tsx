@@ -25,6 +25,13 @@ import { TRANSACTIONS_FOCUS_IMPORT_QUERY } from '../constants/gettingStartedStor
 import ImportSuccessBanner from '../components/ImportSuccessBanner';
 import { formatBalanceAmountForUi } from '../utils/format';
 import { ResizableTableHeadCell } from '../components/Common/ResizableTableHeadCell';
+import ColumnValueFilter from '../components/Common/ColumnValueFilter';
+import {
+  hasAnyColumnValueFilter,
+  rowPassesColumnValueFilters,
+  uniqueValuesForColumn,
+  type ColumnValueFilters,
+} from '../utils/columnValueFilters';
 import {
   defaultEditColumnWidth,
   useResizableTableColumns,
@@ -164,6 +171,8 @@ const AccountBalanceTable: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [filterText, setFilterText] = useState('');
   const [filterColumn, setFilterColumn] = useState<string>('__all__');
+  /** Filtre multi-valeurs par colonne (style Excel), comme sur la page Soutien / Transactions. */
+  const [columnValueFilters, setColumnValueFilters] = useState<ColumnValueFilters>({});
   const [sortColumn, setSortColumn] = useState<string | null>('date');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const [importFileLoading, setImportFileLoading] = useState(false);
@@ -419,7 +428,7 @@ const AccountBalanceTable: React.FC = () => {
     [fiatByAccountCode]
   );
 
-  const getCellDisplay = (row: BalanceRow, col: string): string => {
+  const getCellDisplay = useCallback((row: BalanceRow, col: string): string => {
     if (col === 'date') {
       return format(row.date, 'dd.MM.yyyy');
     }
@@ -430,7 +439,27 @@ const AccountBalanceTable: React.FC = () => {
     const sym = ACCOUNT_CODE_TO_CURRENCY[col] ?? '€';
     if (sym === 'CHF') return formatBalanceAmountForUi(value, 'CHF');
     return formatBalanceAmountForUi(value, sym === '£' ? 'GBP' : 'EUR');
-  };
+  }, [fiatByAccountCode]);
+
+  /** Lignes en Record string pour le filtre multi-valeurs (cascade Excel). */
+  const rowsForValueFilters = useMemo(() => {
+    if (!rows) return [] as Record<string, string>[];
+    return rows.map((row) => {
+      const o: Record<string, string> = {};
+      for (const h of headers) {
+        o[h] = getCellDisplay(row, h);
+      }
+      return o;
+    });
+  }, [rows, headers, getCellDisplay]);
+
+  const uniqueValuesByColumn = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const h of headers) {
+      map[h] = uniqueValuesForColumn(rowsForValueFilters, h, columnValueFilters);
+    }
+    return map;
+  }, [headers, rowsForValueFilters, columnValueFilters]);
 
   const getCompareValue = (col: string, row: BalanceRow): number | string => {
     if (col === 'date') return row.date.getTime();
@@ -493,29 +522,31 @@ const AccountBalanceTable: React.FC = () => {
   const filteredRows = useMemo(() => {
     if (!rows) return [];
     const q = filterText.trim().toLowerCase();
-    if (!q) return rows;
+    const valueFiltersOn = hasAnyColumnValueFilter(columnValueFilters);
     const colSel =
       !editMode && filterColumn === ANOMALY_FILTER_COLUMN_KEY ? '__all__' : filterColumn;
-    if (editMode && colSel === ANOMALY_FILTER_COLUMN_KEY) {
-      return rows.filter((row) => {
-        const idx = rows.findIndex((r) => r === row);
-        const text = idx >= 0 ? (accountBalanceAnomalyByDataRowIndex.get(idx) ?? '') : '';
-        return text.toLowerCase().includes(q);
-      });
-    }
     const cols = colSel === '__all__' ? headers : [colSel];
-    return rows.filter((row) =>
-      cols.some((col) => {
-        const display = getCellDisplay(row, col);
-        return display.toLowerCase().includes(q);
-      })
-    );
+
+    return rows.filter((row, index) => {
+      if (valueFiltersOn) {
+        const rec = rowsForValueFilters[index];
+        if (!rec || !rowPassesColumnValueFilters(rec, columnValueFilters)) return false;
+      }
+      if (!q) return true;
+      if (editMode && colSel === ANOMALY_FILTER_COLUMN_KEY) {
+        const text = accountBalanceAnomalyByDataRowIndex.get(index) ?? '';
+        return text.toLowerCase().includes(q);
+      }
+      return cols.some((col) => getCellDisplay(row, col).toLowerCase().includes(q));
+    });
   }, [
     rows,
+    rowsForValueFilters,
     filterText,
     filterColumn,
+    columnValueFilters,
     headers,
-    fiatByAccountCode,
+    getCellDisplay,
     editMode,
     accountBalanceAnomalyByDataRowIndex,
   ]);
@@ -629,6 +660,13 @@ const AccountBalanceTable: React.FC = () => {
       setSortDirection('asc');
     }
   };
+
+  const handleSortDirection = useCallback((header: string, direction: 'asc' | 'desc') => {
+    setSortColumn(header);
+    setSortDirection(direction);
+  }, []);
+
+  const valueFiltersActive = hasAnyColumnValueFilter(columnValueFilters);
 
   const draftKey = (rowIndex: number, col: string) => `${rowIndex}:${col}`;
 
@@ -1302,6 +1340,15 @@ const AccountBalanceTable: React.FC = () => {
                   </button>
                 )}
               </div>
+              {valueFiltersActive ? (
+                <button
+                  type="button"
+                  onClick={() => setColumnValueFilters({})}
+                  className="text-sm text-blue-700 hover:text-blue-900 underline whitespace-nowrap"
+                >
+                  {t('transactions.filters.clearValueFilters')}
+                </button>
+              ) : null}
               <span className="text-gray-500 text-sm">
                 {t('transactions.filters.rowCount', { filtered: filteredRows.length, total: rows.length })}
               </span>
@@ -1372,23 +1419,69 @@ const AccountBalanceTable: React.FC = () => {
                           width={getColWidth(h)}
                           enabled={editMode}
                           onResizeStart={handleColResizeStart}
-                          className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap select-none transition-colors overflow-hidden"
+                          onClick={() => handleSort(h)}
+                          className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap cursor-pointer select-none hover:bg-gray-200 transition-colors overflow-hidden"
                         >
-                          <span className="inline-flex items-center gap-1">{columnLabel(h)}</span>
+                          <span className="inline-flex items-center gap-0.5 min-w-0 max-w-full">
+                            <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                              {columnLabel(h)}
+                              {sortColumn === h && (
+                                <span
+                                  className="text-blue-600 shrink-0"
+                                  aria-label={
+                                    sortDirection === 'asc'
+                                      ? t('transactions.table.sortAsc')
+                                      : t('transactions.table.sortDesc')
+                                  }
+                                >
+                                  {sortDirection === 'asc' ? '↑' : '↓'}
+                                </span>
+                              )}
+                            </span>
+                            <ColumnValueFilter
+                              column={h}
+                              uniqueValues={uniqueValuesByColumn[h] ?? []}
+                              filters={columnValueFilters}
+                              onChange={setColumnValueFilters}
+                              onSortAsc={() => handleSortDirection(h, 'asc')}
+                              onSortDesc={() => handleSortDirection(h, 'desc')}
+                              disabled={saveLoading}
+                            />
+                          </span>
                         </ResizableTableHeadCell>
                       ) : (
                         <th
                           key={h}
-                          onClick={() => handleSort(h)}
-                          className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap cursor-pointer select-none hover:bg-gray-200 transition-colors"
+                          className="text-left font-semibold text-gray-700 px-3 py-2 whitespace-nowrap select-none hover:bg-gray-200 transition-colors"
                         >
-                          <span className="inline-flex items-center gap-1">
-                            {columnLabel(h)}
-                            {sortColumn === h && (
-                              <span className="text-blue-600" aria-label={sortDirection === 'asc' ? t('transactions.table.sortAsc') : t('transactions.table.sortDesc')}>
-                                {sortDirection === 'asc' ? '↑' : '↓'}
-                              </span>
-                            )}
+                          <span className="inline-flex items-center gap-0.5 min-w-0 max-w-full">
+                            <button
+                              type="button"
+                              onClick={() => handleSort(h)}
+                              className="inline-flex items-center gap-1 min-w-0 text-left font-semibold text-gray-700 hover:text-gray-900 cursor-pointer"
+                            >
+                              <span className="truncate">{columnLabel(h)}</span>
+                              {sortColumn === h && (
+                                <span
+                                  className="text-blue-600 shrink-0"
+                                  aria-label={
+                                    sortDirection === 'asc'
+                                      ? t('transactions.table.sortAsc')
+                                      : t('transactions.table.sortDesc')
+                                  }
+                                >
+                                  {sortDirection === 'asc' ? '↑' : '↓'}
+                                </span>
+                              )}
+                            </button>
+                            <ColumnValueFilter
+                              column={h}
+                              uniqueValues={uniqueValuesByColumn[h] ?? []}
+                              filters={columnValueFilters}
+                              onChange={setColumnValueFilters}
+                              onSortAsc={() => handleSortDirection(h, 'asc')}
+                              onSortDesc={() => handleSortDirection(h, 'desc')}
+                            />
                           </span>
                         </th>
                       )
@@ -1514,7 +1607,7 @@ const AccountBalanceTable: React.FC = () => {
               {t('transactions.table.footerRows', { count: displayRows.length })}
               {editMode && editShowAnomaliesOnly
                 ? t('transactions.table.footerAnomaliesOnly', { sorted: sortedRows.length })
-                : filterText
+                : filterText || valueFiltersActive
                   ? t('transactions.table.footerFiltered', { total: rows.length })
                   : ''}
               {editMode && newRowDrafts.length > 0 && (

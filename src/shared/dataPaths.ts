@@ -13,6 +13,14 @@ export const LOCAL_STORAGE_SNAPSHOT_CSV_PATH = `${APP_STATE_DIR}/local_storage_s
 export const WORKING_CURRENCIES_PATH = `${APP_STATE_DIR}/working_currencies.json`;
 /** Catalogue des projets (source de vérité profil ; miroir aussi en localStorage). */
 export const PROJECTS_JSON_PATH = `${APP_STATE_DIR}/projects.json`;
+/** Sous-totaux « sommes par projet » (page Soutien) — préférence profil. */
+export const SOUTIEN_PROJECT_SUBTOTALS_JSON_PATH = `${APP_STATE_DIR}/soutien_project_subtotals.json`;
+/** Regroupements de libellés « totaux par titre » (page Soutien) — préférence profil. */
+export const SOUTIEN_TITLE_COMBINE_JSON_PATH = `${APP_STATE_DIR}/soutien_title_combine.json`;
+/** Taux de change du profil (paires secondaires → primaire). */
+export const EXCHANGE_RATES_JSON_PATH = `${APP_STATE_DIR}/exchange_rates.json`;
+/** Devises d’affichage (Soutien, budget, dashboard, compta mensuelle). */
+export const DISPLAY_CURRENCIES_JSON_PATH = `${APP_STATE_DIR}/display_currencies.json`;
 /** Snapshot budget annuel (affectations types, structure bilan, montants) — donnée métier profil. */
 export const ANNUAL_BUDGET_JSON_PATH = `${APP_STATE_DIR}/annual_budget.json`;
 /** Listes reconnues (comptes, types entrées/sorties) — donnée métier profil. */

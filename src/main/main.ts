@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron';
 import type { OpenDialogOptions, SaveDialogOptions } from 'electron';
 import * as path from 'path';
+import * as os from 'os';
 import * as fs from 'fs/promises';
 import { existsSync, readFileSync } from 'fs';
 import { spawn } from 'child_process';
@@ -74,6 +75,26 @@ import {
   saveProjectsList,
 } from './db/projectsStore';
 import type { ProjectEntry } from '../shared/projects';
+import {
+  ensureSoutienProjectSubtotals,
+  saveSoutienProjectSubtotals,
+} from './db/soutienProjectSubtotalsStore';
+import type { SoutienProjectSubtotalPersisted } from '../shared/soutienProjectSubtotals';
+import {
+  ensureSoutienTitleCombine,
+  saveSoutienTitleCombine,
+} from './db/soutienTitleCombineStore';
+import type { SoutienTitleCombinePersisted } from '../shared/soutienTitleCombine';
+import {
+  ensureExchangeRates,
+  saveExchangeRates,
+} from './db/exchangeRatesStore';
+import type { ExchangeRatesFile } from '../shared/exchangeRates';
+import {
+  ensureDisplayCurrencies,
+  saveDisplayCurrencies,
+} from './db/displayCurrenciesStore';
+import type { DisplayCurrenciesFile } from '../shared/displayCurrencies';
 import {
   ensureAnnualBudget,
   mergeAnnualBudgetFromCache,
@@ -815,6 +836,112 @@ ipcMain.handle('projects-orphans', async () => {
   }
 });
 
+ipcMain.handle('soutien-project-subtotals-get', async () => {
+  try {
+    const root = getDataRoot();
+    const state = ensureSoutienProjectSubtotals(root);
+    return { success: true, data: { state } };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { success: false, error: message, data: null };
+  }
+});
+
+ipcMain.handle(
+  'soutien-project-subtotals-save',
+  async (_, payload: { state?: SoutienProjectSubtotalPersisted }) => {
+    try {
+      const root = getDataRoot();
+      const state = saveSoutienProjectSubtotals(
+        root,
+        payload?.state ?? { applySubtotals: true, groups: [], panelExpanded: true }
+      );
+      return { success: true, data: { state } };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message, data: null };
+    }
+  }
+);
+
+ipcMain.handle('soutien-title-combine-get', async () => {
+  try {
+    const root = getDataRoot();
+    const state = ensureSoutienTitleCombine(root);
+    return { success: true, data: { state } };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { success: false, error: message, data: null };
+  }
+});
+
+ipcMain.handle(
+  'soutien-title-combine-save',
+  async (_, payload: { state?: SoutienTitleCombinePersisted }) => {
+    try {
+      const root = getDataRoot();
+      const state = saveSoutienTitleCombine(
+        root,
+        payload?.state ?? { applyCombine: true, groups: [], regroupementPanelExpanded: true }
+      );
+      return { success: true, data: { state } };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message, data: null };
+    }
+  }
+);
+
+ipcMain.handle('exchange-rates-get', async () => {
+  try {
+    const root = getDataRoot();
+    const file = ensureExchangeRates(root);
+    return { success: true, data: { file } };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { success: false, error: message, data: null };
+  }
+});
+
+ipcMain.handle(
+  'exchange-rates-save',
+  async (_, payload: { file?: ExchangeRatesFile }) => {
+    try {
+      const root = getDataRoot();
+      const file = saveExchangeRates(root, payload?.file ?? { version: 1, pairs: {} });
+      return { success: true, data: { file } };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message, data: null };
+    }
+  }
+);
+
+ipcMain.handle('display-currencies-get', async () => {
+  try {
+    const root = getDataRoot();
+    const file = ensureDisplayCurrencies(root);
+    return { success: true, data: { file } };
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { success: false, error: message, data: null };
+  }
+});
+
+ipcMain.handle(
+  'display-currencies-save',
+  async (_, payload: { file?: DisplayCurrenciesFile }) => {
+    try {
+      const root = getDataRoot();
+      const file = saveDisplayCurrencies(root, payload?.file ?? { version: 1, prefs: {} });
+      return { success: true, data: { file } };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message, data: null };
+    }
+  }
+);
+
 ipcMain.handle('annual-budget-get', async () => {
   try {
     const root = getDataRoot();
@@ -1511,6 +1638,81 @@ ipcMain.handle('save-file', async (_, options?: { defaultPath?: string; filters?
     return { success: false, error: message };
   }
 });
+
+/** Génère un PDF A4 à partir d’HTML (fenêtre cachée + printToPDF). */
+ipcMain.handle(
+  'export-html-to-pdf',
+  async (
+    _,
+    payload?: { html?: string; defaultFileName?: string }
+  ): Promise<{ success: boolean; canceled?: boolean; path?: string; error?: string }> => {
+    let tempHtmlPath: string | null = null;
+    let pdfWindow: BrowserWindow | null = null;
+    try {
+      if (!mainWindow) return { success: false, error: tm('error.windowUnavailable') };
+      const html = typeof payload?.html === 'string' ? payload.html : '';
+      if (!html.trim()) return { success: false, error: tm('error.pdfEmptyHtml') };
+
+      const defaultName =
+        typeof payload?.defaultFileName === 'string' && payload.defaultFileName.trim()
+          ? payload.defaultFileName.trim()
+          : `export-${new Date().toISOString().slice(0, 10)}.pdf`;
+
+      const saveResult = await dialog.showSaveDialog(mainWindow, {
+        title: tm('dialog.exportPdf'),
+        defaultPath: defaultName.endsWith('.pdf') ? defaultName : `${defaultName}.pdf`,
+        filters: [{ name: tm('dialog.filterPdf'), extensions: ['pdf'] }],
+      });
+      if (saveResult.canceled || !saveResult.filePath) {
+        return { success: false, canceled: true };
+      }
+      const outPath = saveResult.filePath.endsWith('.pdf')
+        ? saveResult.filePath
+        : `${saveResult.filePath}.pdf`;
+
+      tempHtmlPath = path.join(
+        os.tmpdir(),
+        `chamaccounts-pdf-${Date.now()}-${Math.random().toString(36).slice(2)}.html`
+      );
+      await fs.writeFile(tempHtmlPath, html, 'utf-8');
+
+      pdfWindow = new BrowserWindow({
+        show: false,
+        width: 794,
+        height: 1123,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+
+      await pdfWindow.loadFile(tempHtmlPath);
+      const pdfBuffer = await pdfWindow.webContents.printToPDF({
+        landscape: false,
+        pageSize: 'A4',
+        printBackground: true,
+        margins: { marginType: 'default' },
+      });
+      await fs.writeFile(outPath, pdfBuffer);
+      return { success: true, path: outPath };
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { success: false, error: message };
+    } finally {
+      if (pdfWindow && !pdfWindow.isDestroyed()) {
+        pdfWindow.destroy();
+      }
+      if (tempHtmlPath) {
+        try {
+          await fs.unlink(tempHtmlPath);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+);
 
 /** Archive tout le dossier data/ (transactions, soldes, AppState, etc.) vers un fichier .zip choisi par l’utilisateur. */
 ipcMain.handle('export-data-folder-zip', async () => {

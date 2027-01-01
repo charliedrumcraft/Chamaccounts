@@ -4,6 +4,7 @@ import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import AppShell from './components/Layout/AppShell';
 import DataSetup from './pages/DataSetup';
 import WorkingCurrenciesWizard from './pages/WorkingCurrenciesWizard';
+import HomeDashboard from './pages/HomeDashboard';
 import Dashboard from './pages/Dashboard';
 import Settings from './pages/Settings';
 import ProfileSettings from './pages/ProfileSettings';
@@ -11,10 +12,19 @@ import TransactionsTable from './pages/TransactionsTable';
 import AccountBalanceTable from './pages/AccountBalanceTable';
 import MonthlyAccounting from './pages/MonthlyAccounting';
 import AnnualBudget from './pages/AnnualBudget';
+import FinancialStatement from './pages/FinancialStatement';
 import Support from './pages/Support';
 import { useProfileAppStateLifecycle } from './hooks/useProfileAppStateLifecycle';
 import { useWorkingCurrenciesGate } from './hooks/useWorkingCurrenciesGate';
+import { useSupportModuleEnabled } from './hooks/useSupportModuleEnabled';
 import { restoreRecognisedListsFromAppStateIfEmpty } from './services/localStorageSnapshotService';
+
+/** Route Soutien : redirige vers l’accueil si le module est désactivé (données intactes). */
+const SupportRoute: React.FC = () => {
+  const enabled = useSupportModuleEnabled();
+  if (!enabled) return <Navigate to="/" replace />;
+  return <Support />;
+};
 
 const App: React.FC = () => {
   const { t } = useTranslation();
@@ -90,13 +100,15 @@ const App: React.FC = () => {
     <Router future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
         <Route element={<AppShell />}>
-          <Route path="/" element={<Dashboard />} />
+          <Route path="/" element={<HomeDashboard />} />
           <Route path="/dashboard" element={<Navigate to="/" replace />} />
+          <Route path="/analyses" element={<Dashboard />} />
           <Route path="/transactions" element={<TransactionsTable />} />
           <Route path="/account-balance" element={<AccountBalanceTable />} />
           <Route path="/monthly-accounting" element={<MonthlyAccounting />} />
           <Route path="/annual-budget" element={<AnnualBudget />} />
-          <Route path="/soutien" element={<Support />} />
+          <Route path="/financial-statement" element={<FinancialStatement />} />
+          <Route path="/soutien" element={<SupportRoute />} />
           <Route path="/profile" element={<ProfileSettings />} />
           <Route path="/settings" element={<Settings />} />
         </Route>

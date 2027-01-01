@@ -5,6 +5,10 @@ import {
   syncAppStateOnProfileLeave,
 } from '../services/profileAppStateSync';
 import { hydrateProjectsFromProfileFile } from '../constants/projectsStorage';
+import { hydrateSoutienProjectSubtotalsFromProfileFile } from '../constants/soutienProjectSubtotalGroupsStorage';
+import { hydrateSoutienTitleCombineFromProfileFile } from '../constants/soutienTitleCombineGroupsStorage';
+import { hydrateExchangeRatesFromProfileFile } from '../services/exchangeRatesProfileService';
+import { hydrateDisplayCurrenciesFromProfileFile } from '../services/displayCurrenciesProfileService';
 import { hydrateAnnualBudgetFromProfileFile } from '../services/annualBudgetStorage';
 import { hydrateRecognisedDataFromProfileFile } from '../services/recognisedDataProfileService';
 
@@ -47,6 +51,28 @@ export function useProfileAppStateLifecycle(enabled: boolean): boolean {
           const projectsHydrated = await hydrateProjectsFromProfileFile();
           if (projectsHydrated) {
             console.info('[AppState] projets fusionnés depuis AppState/projects.json');
+          }
+          const subtotalsHydrated = await hydrateSoutienProjectSubtotalsFromProfileFile();
+          if (subtotalsHydrated) {
+            console.info(
+              '[AppState] sous-totaux projets fusionnés depuis AppState/soutien_project_subtotals.json'
+            );
+          }
+          const titleCombineHydrated = await hydrateSoutienTitleCombineFromProfileFile();
+          if (titleCombineHydrated) {
+            console.info(
+              '[AppState] regroupements titres fusionnés depuis AppState/soutien_title_combine.json'
+            );
+          }
+          const ratesHydrated = await hydrateExchangeRatesFromProfileFile();
+          if (ratesHydrated) {
+            console.info('[AppState] taux de change fusionnés depuis AppState/exchange_rates.json');
+          }
+          const displayCurrenciesHydrated = await hydrateDisplayCurrenciesFromProfileFile();
+          if (displayCurrenciesHydrated) {
+            console.info(
+              '[AppState] devises d’affichage fusionnées depuis AppState/display_currencies.json'
+            );
           }
           const budgetHydrated = await hydrateAnnualBudgetFromProfileFile();
           if (budgetHydrated) {

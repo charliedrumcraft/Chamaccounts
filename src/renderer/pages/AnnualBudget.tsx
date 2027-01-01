@@ -16,6 +16,7 @@ import {
   coerceDisplayCurrency,
   displayCurrencyOptionsFromWorking,
 } from '../utils/displayCurrencyOptions';
+import { persistDisplayCurrencyPref } from '../services/displayCurrenciesProfileService';
 import { currencyDisplaySymbol } from '@/shared/workingCurrencies';
 import { getDefaultLineAssignedTypes } from '../constants/annualBudgetTypeMapping';
 import {
@@ -497,11 +498,7 @@ const AnnualBudget: React.FC = () => {
     setDisplayCurrency((prev) => {
       const next = coerceDisplayCurrency(prev);
       if (next !== prev) {
-        try {
-          localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, next);
-        } catch {
-          /* ignore */
-        }
+        persistDisplayCurrencyPref(DISPLAY_CURRENCY_STORAGE_KEY, next);
       }
       return next;
     });
@@ -516,9 +513,7 @@ const AnnualBudget: React.FC = () => {
   const setDisplayCurrencyPersist = useCallback((c: CurrencySymbol) => {
     const next = coerceDisplayCurrency(c);
     setDisplayCurrency(next);
-    try {
-      localStorage.setItem(DISPLAY_CURRENCY_STORAGE_KEY, next);
-    } catch {}
+    persistDisplayCurrencyPref(DISPLAY_CURRENCY_STORAGE_KEY, next);
   }, []);
 
   /** Structure éditable du bilan : propre à l’année sélectionnée. */

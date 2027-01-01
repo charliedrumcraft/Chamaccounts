@@ -9,6 +9,7 @@ import AccountBalanceLineChart, {
 import AccountBalanceStockChart from '../components/Dashboard/AccountBalanceStockChart';
 import DateRangeSlider from '../components/Common/DateRangeSlider';
 import SettingsGearIcon from '../components/Common/SettingsGearIcon';
+import ColumnValueFilter from '../components/Common/ColumnValueFilter';
 import { ACCOUNT_BALANCE_PROCESSED_DIR } from '@/shared/dataPaths';
 import { AccountBalanceCSVService } from '../services/AccountBalanceCSVService';
 import { SourceDataCSVService } from '../services/SourceDataCSVService';
@@ -33,9 +34,17 @@ import MovementsBalanceHorizontalBar from '../components/Dashboard/MovementsBala
 import YearlySummaryChart from '../components/Dashboard/YearlySummaryChart';
 import { formatCurrency } from '../utils/format';
 import {
+  hasAnyColumnValueFilter,
+  rowPassesColumnValueFilters,
+  uniqueValuesForColumn,
+  type ColumnValueFilters,
+} from '../utils/columnValueFilters';
+import {
   coerceDisplayCurrency,
   displayCurrencyOptionsFromWorking,
 } from '../utils/displayCurrencyOptions';
+import { persistDisplayCurrencyPref } from '../services/displayCurrenciesProfileService';
+import { isDisplayCurrencyPrefKey } from '@/shared/displayCurrencies';
 import { startOfMonth, endOfMonth, startOfYear, endOfYear, format } from 'date-fns';
 
 /** Préfixe id `datalist` filtres Tableaux — suffixer par l’index de ligne. */
@@ -128,12 +137,8 @@ const DASHBOARD_STORAGE_KEYS = {
   movementsSyncsWithChart: 'dashboard-movements-syncs-with-chart',
   /** Curseurs de période : sélection par années civiles complètes (1er janv. – 31 déc.). */
   dateRangeSliderFullYears: 'dashboard-date-range-slider-full-years',
-  /** Devise du bloc Évolution des soldes */
-  chartYAxisCurrency: 'dashboard-chart-y-axis-currency',
-  /** Devise du bloc Suivi des mouvements */
-  movementsYAxisCurrency: 'dashboard-movements-y-axis-currency',
-  /** Devise du bloc Evolution comparée des mouvements */
-  movementsCompareYAxisCurrency: 'dashboard-movements-compare-y-axis-currency',
+  /** Devise d’affichage de toute la page Dashboard */
+  displayCurrency: 'dashboard-display-currency',
   trendLines: 'dashboard-trend-lines',
   expandedBoxes: 'dashboard-expanded-boxes',
   /** Séries cachées via la légende (clé = label de la série, true = cachée) */
@@ -162,8 +167,6 @@ const DASHBOARD_STORAGE_KEYS = {
   movementsCompareTableByTypeHeight: 'dashboard-movements-compare-table-by-type-height',
   /** Panneau paramètres du bloc Suivi annuel ouvert/fermé */
   vueGlobaleFiltersOpen: 'dashboard-vue-globale-filters-open',
-  /** Devise du bloc Suivi annuel */
-  vueGlobaleYAxisCurrency: 'dashboard-vue-globale-y-axis-currency',
   /** Hauteur (px) du graphique dans le bloc Suivi annuel */
   vueGlobaleChartHeight: 'dashboard-vue-globale-chart-height',
   /** Années visibles dans le bloc Suivi annuel (clé = année, false = masquée) */
@@ -190,9 +193,10 @@ const DASHBOARD_STORAGE_KEYS = {
   tablesFiltersOpen: 'dashboard-tables-filters-open',
   tablesSyncsWithChart: 'dashboard-tables-syncs-with-chart',
   tablesSyncsWithMovements: 'dashboard-tables-syncs-with-movements',
-  tablesYAxisCurrency: 'dashboard-tables-y-axis-currency',
   /** Hauteur max (px) du tableau des transactions */
   tablesTransactionsMaxHeight: 'dashboard-tables-transactions-max-height',
+  /** Afficher le tableau des sommes par titre (bloc Tableaux et filtres) */
+  tablesShowSumsByTitle: 'dashboard-tables-show-sums-by-title',
   /** Filtres exacts multi-lignes : JSON string[] (clés inchangées ; ancienne valeur texte brute migrée) */
   tablesTitleExactQuery: 'dashboard-tables-title-exact-query',
   tablesTypeExactQuery: 'dashboard-tables-type-exact-query',
@@ -200,6 +204,9 @@ const DASHBOARD_STORAGE_KEYS = {
   tablesShowEntrées: 'dashboard-tables-show-entrees',
   tablesShowSorties: 'dashboard-tables-show-sorties',
 } as const;
+
+/** Hauteur max (px) du tableau « sommes par titre » — scroll interne si dépassement. */
+const TABLES_SUMS_BY_TITLE_MAX_HEIGHT_PX = 280;
 
 const SECTION_IDS = {
   evolutionSoldes: 'evolutionSoldes',
@@ -232,10 +239,35 @@ function loadDashboardPref<T>(key: string, parse: (s: string) => T | null, fallb
 }
 
 function saveDashboardPref(key: string, value: string): void {
+  if (isDisplayCurrencyPrefKey(key)) {
+    persistDisplayCurrencyPref(key, value);
+    return;
+  }
   try {
     localStorage.setItem(key, value);
   } catch {}
 }
+
+
+const DASHBOARD_DISPLAY_CURRENCY_LEGACY_KEYS = [
+  'dashboard-chart-y-axis-currency',
+  'dashboard-movements-y-axis-currency',
+  'dashboard-movements-compare-y-axis-currency',
+  'dashboard-vue-globale-y-axis-currency',
+  'dashboard-tables-y-axis-currency',
+  'dashboard-y-axis-currency',
+] as const;
+
+function readDashboardDisplayCurrency(): CurrencySymbol {
+  const preferred = loadDashboardPref(DASHBOARD_STORAGE_KEYS.displayCurrency, (s) => s || null, '');
+  if (preferred) return coerceDisplayCurrency(preferred) as CurrencySymbol;
+  for (const key of DASHBOARD_DISPLAY_CURRENCY_LEGACY_KEYS) {
+    const v = loadDashboardPref(key, (s) => s || null, '');
+    if (v) return coerceDisplayCurrency(v) as CurrencySymbol;
+  }
+  return coerceDisplayCurrency(null) as CurrencySymbol;
+}
+
 
 /** Union des mois couverts par les soldes et par les transactions (pour les sliders). */
 function buildDashboardMonthDates(balanceDates: Date[], transactionMonthStartsMs: number[]): Date[] {
@@ -294,6 +326,28 @@ type DashboardTablesBlocTxSortCol = 'index' | 'date' | 'title' | 'type' | 'accou
 type DashboardTablesBlocTypeInSortCol = 'type' | 'entrées';
 type DashboardTablesBlocTypeOutSortCol = 'type' | 'sorties';
 type DashboardTablesBlocAccountSortCol = 'account' | 'entrées' | 'sorties' | 'balance';
+type DashboardTablesBlocTitleSortCol = 'title' | 'entrées' | 'sorties' | 'balance';
+
+/** Colonnes filtrables (filtre multi-valeurs Excel) du tableau transactions du dashboard. */
+const DASHBOARD_TABLES_TX_FILTER_COLUMNS: readonly DashboardTablesBlocTxSortCol[] = [
+  'index',
+  'date',
+  'title',
+  'type',
+  'account',
+  'amount',
+];
+
+function dashboardTableRowToFilterRecord(row: DashboardTableRowDto): Record<string, string> {
+  return {
+    index: String(row.txIndex),
+    date: row.dateLabel,
+    title: row.title,
+    type: row.typeLabel,
+    account: row.accountLabel,
+    amount: String(row.amountGbp),
+  };
+}
 
 function dashboardTablesBlocCompareNum(a: number, b: number, dir: DashboardTablesBlocSortDir): number {
   const c = a - b;
@@ -313,14 +367,20 @@ function dashboardTablesBlocAriaSort<T extends string>(
   return activeCol === col ? (dir === 'asc' ? 'ascending' : 'descending') : 'none';
 }
 
-/** Agrégats Types / comptes / totaux à partir des lignes du tableau (bloc Tableaux et filtres). */
+function dashboardTablesBlocDefaultSortDir(col: DashboardTablesBlocTxSortCol): DashboardTablesBlocSortDir {
+  return col === 'date' || col === 'amount' ? 'desc' : 'asc';
+}
+
+/** Agrégats Types / comptes / titres / totaux à partir des lignes du tableau (bloc Tableaux et filtres). */
 function buildTablesDashboardAggregatesFromRows(
-  rows: { typeLabel: string; accountKey: string; amountGbp: number }[]
+  rows: { title: string; typeLabel: string; accountKey: string; amountGbp: number }[]
 ) {
   const entréesByType: Record<string, number> = {};
   const sortiesByType: Record<string, number> = {};
   const entréesByAccount: Record<string, number> = {};
   const sortiesByAccount: Record<string, number> = {};
+  const entréesByTitle: Record<string, number> = {};
+  const sortiesByTitle: Record<string, number> = {};
   let totalEntrées = 0;
   let totalSorties = 0;
 
@@ -330,14 +390,17 @@ function buildTablesDashboardAggregatesFromRows(
     const isSortie = v < 0;
     if (!isEntrée && !isSortie) continue;
     const abs = Math.abs(v);
+    const titleKey = row.title.trim() || '';
     if (isEntrée) {
       entréesByType[row.typeLabel] = (entréesByType[row.typeLabel] ?? 0) + v;
       entréesByAccount[row.accountKey] = (entréesByAccount[row.accountKey] ?? 0) + v;
+      entréesByTitle[titleKey] = (entréesByTitle[titleKey] ?? 0) + v;
       totalEntrées += v;
     }
     if (isSortie) {
       sortiesByType[row.typeLabel] = (sortiesByType[row.typeLabel] ?? 0) + abs;
       sortiesByAccount[row.accountKey] = (sortiesByAccount[row.accountKey] ?? 0) + abs;
+      sortiesByTitle[titleKey] = (sortiesByTitle[titleKey] ?? 0) + abs;
       totalSorties += abs;
     }
   }
@@ -372,10 +435,25 @@ function buildTablesDashboardAggregatesFromRows(
     };
   });
 
+  const titleKeysSorted = Array.from(
+    new Set([...Object.keys(entréesByTitle), ...Object.keys(sortiesByTitle)])
+  ).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  const summaryByTitle = titleKeysSorted.map((title) => {
+    const e = entréesByTitle[title] ?? 0;
+    const s = sortiesByTitle[title] ?? 0;
+    return {
+      title,
+      entrées: e,
+      sorties: s,
+      balance: e - s,
+    };
+  });
+
   return {
     summaryByTypeEntrées,
     summaryByTypeSorties,
     summaryByAccount,
+    summaryByTitle,
     totalEntrées,
     totalSorties,
     balance: totalEntrées - totalSorties,
@@ -447,24 +525,9 @@ const Dashboard: React.FC = () => {
       false
     )
   );
-  /** Devise du bloc Évolution des soldes (EffectiveExchangeRates utilisé pour la conversion). */
-  const [chartYAxisCurrency, setChartYAxisCurrency] = useState<string>(() =>
-    coerceDisplayCurrency(
-      loadDashboardPref(DASHBOARD_STORAGE_KEYS.chartYAxisCurrency, (s) => s || null, '')
-    )
-  );
-  /** Devise du bloc Suivi des mouvements. */
-  const [movementsYAxisCurrency, setMovementsYAxisCurrency] = useState<string>(() =>
-    coerceDisplayCurrency(
-      loadDashboardPref(DASHBOARD_STORAGE_KEYS.movementsYAxisCurrency, (s) => s || null, '')
-    )
-  );
-  /** Devise du bloc Evolution comparée des mouvements. */
-  const [movementsCompareYAxisCurrency, setMovementsCompareYAxisCurrency] = useState<string>(() =>
-    coerceDisplayCurrency(
-      loadDashboardPref(DASHBOARD_STORAGE_KEYS.movementsCompareYAxisCurrency, (s) => s || null, '')
-    )
-  );  /** Afficher les pourcentages comparatifs dans le bloc Evolution comparée. */
+  /** Devise d’affichage page (trio devises de travail du profil). */
+  const [displayCurrency, setDisplayCurrency] = useState<CurrencySymbol>(() => readDashboardDisplayCurrency());
+  /** Afficher les pourcentages comparatifs dans le bloc Evolution comparée. */
   const [movementsCompareShowPct, setMovementsCompareShowPct] = useState(() =>
     loadDashboardPref(DASHBOARD_STORAGE_KEYS.movementsCompareShowPct, (s) => s === 'true' || s === 'false' ? s === 'true' : null, true)
   );
@@ -509,16 +572,19 @@ const Dashboard: React.FC = () => {
       false
     )
   );
-  const [tablesYAxisCurrency, setTablesYAxisCurrency] = useState<string>(() =>
-    coerceDisplayCurrency(
-      loadDashboardPref(DASHBOARD_STORAGE_KEYS.tablesYAxisCurrency, (s) => s || null, '')
-    )
-  );
   const [tablesTransactionsMaxHeight, setTablesTransactionsMaxHeight] = useState(() =>
     loadDashboardPref(DASHBOARD_STORAGE_KEYS.tablesTransactionsMaxHeight, (s) => {
       const n = parseInt(s, 10);
       return Number.isNaN(n) || n < 200 || n > 900 ? null : n;
     }, 360)
+  );
+  /** Afficher le tableau des sommes de transactions par titre. */
+  const [tablesShowSumsByTitle, setTablesShowSumsByTitle] = useState(() =>
+    loadDashboardPref(
+      DASHBOARD_STORAGE_KEYS.tablesShowSumsByTitle,
+      (s) => (s === 'true' || s === 'false' ? s === 'true' : null),
+      false
+    )
   );
   const [tablesTitleExactQueries, setTablesTitleExactQueries] = useState<string[]>(() =>
     loadTablesFilterLineList(DASHBOARD_STORAGE_KEYS.tablesTitleExactQuery)
@@ -552,20 +618,21 @@ const Dashboard: React.FC = () => {
     col: DashboardTablesBlocAccountSortCol;
     dir: DashboardTablesBlocSortDir;
   }>({ col: 'account', dir: 'asc' });
+  const [tablesBlocTitleSort, setTablesBlocTitleSort] = useState<{
+    col: DashboardTablesBlocTitleSortCol;
+    dir: DashboardTablesBlocSortDir;
+  }>({ col: 'balance', dir: 'desc' });
   /** Lignes cochées : si non vide, les sommes Types / comptes / totaux ne portent que sur ces lignes. */
   const [tablesBlocSelectedRowKeys, setTablesBlocSelectedRowKeys] = useState<Set<string>>(() => new Set());
+  /** Filtre multi-valeurs par colonne (style Excel), comme sur le tableau des transactions. */
+  const [tablesBlocColumnValueFilters, setTablesBlocColumnValueFilters] = useState<ColumnValueFilters>({});
   /** Panneau paramètres du bloc Suivi annuel ouvert/fermé. */
   const [vueGlobaleFiltersOpen, setVueGlobaleFiltersOpen] = useState(() =>
+
     loadDashboardPref(
       DASHBOARD_STORAGE_KEYS.vueGlobaleFiltersOpen,
       (s) => (s === 'true' || s === 'false' ? s === 'true' : null),
       true
-    )
-  );
-  /** Devise du bloc Suivi annuel. */
-  const [vueGlobaleYAxisCurrency, setVueGlobaleYAxisCurrency] = useState<string>(() =>
-    coerceDisplayCurrency(
-      loadDashboardPref(DASHBOARD_STORAGE_KEYS.vueGlobaleYAxisCurrency, (s) => s || null, '')
     )
   );
   /** Hauteur (px) du graphique dans le bloc Suivi annuel. */
@@ -738,41 +805,24 @@ const Dashboard: React.FC = () => {
     )
   );
 
-  /** Devises d’affichage = trio de travail du profil (Settings). */
-  const yAxisCurrencies = displayCurrencyOptionsFromWorking();
-  const yAxisCurrenciesKey = yAxisCurrencies.map((o) => o.value).join('|');
+  const displayCurrencies = displayCurrencyOptionsFromWorking();
+  const displayCurrenciesKey = displayCurrencies.map((o) => o.value).join('|');
 
   useEffect(() => {
-    const sync = (
-      current: string,
-      set: React.Dispatch<React.SetStateAction<string>>,
-      key: string
-    ) => {
-      const next = coerceDisplayCurrency(current);
-      if (next !== current) {
-        set(next);
-        saveDashboardPref(key, next);
+    setDisplayCurrency((prev) => {
+      const next = coerceDisplayCurrency(prev) as CurrencySymbol;
+      if (next !== prev) {
+        persistDisplayCurrencyPref(DASHBOARD_STORAGE_KEYS.displayCurrency, next);
       }
-    };
-    sync(chartYAxisCurrency, setChartYAxisCurrency, DASHBOARD_STORAGE_KEYS.chartYAxisCurrency);
-    sync(
-      movementsYAxisCurrency,
-      setMovementsYAxisCurrency,
-      DASHBOARD_STORAGE_KEYS.movementsYAxisCurrency
-    );
-    sync(
-      movementsCompareYAxisCurrency,
-      setMovementsCompareYAxisCurrency,
-      DASHBOARD_STORAGE_KEYS.movementsCompareYAxisCurrency
-    );
-    sync(tablesYAxisCurrency, setTablesYAxisCurrency, DASHBOARD_STORAGE_KEYS.tablesYAxisCurrency);
-    sync(
-      vueGlobaleYAxisCurrency,
-      setVueGlobaleYAxisCurrency,
-      DASHBOARD_STORAGE_KEYS.vueGlobaleYAxisCurrency
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync when working currencies trio changes
-  }, [yAxisCurrenciesKey]);
+      return next;
+    });
+  }, [displayCurrenciesKey]);
+
+  const setDisplayCurrencyPersist = useCallback((currency: CurrencySymbol) => {
+    const next = coerceDisplayCurrency(currency) as CurrencySymbol;
+    setDisplayCurrency(next);
+    persistDisplayCurrencyPref(DASHBOARD_STORAGE_KEYS.displayCurrency, next);
+  }, []);
 
   const loadChartData = useCallback(() => {
     let cancelled = false;
@@ -931,12 +981,12 @@ const Dashboard: React.FC = () => {
   }, [tablesSyncsWithMovements]);
 
   useEffect(() => {
-    saveDashboardPref(DASHBOARD_STORAGE_KEYS.tablesYAxisCurrency, tablesYAxisCurrency);
-  }, [tablesYAxisCurrency]);
-
-  useEffect(() => {
     saveDashboardPref(DASHBOARD_STORAGE_KEYS.tablesTransactionsMaxHeight, String(tablesTransactionsMaxHeight));
   }, [tablesTransactionsMaxHeight]);
+
+  useEffect(() => {
+    saveDashboardPref(DASHBOARD_STORAGE_KEYS.tablesShowSumsByTitle, String(tablesShowSumsByTitle));
+  }, [tablesShowSumsByTitle]);
 
   useEffect(() => {
     saveDashboardPref(DASHBOARD_STORAGE_KEYS.tablesTitleExactQuery, JSON.stringify(tablesTitleExactQueries));
@@ -1012,7 +1062,7 @@ const Dashboard: React.FC = () => {
       });
 
     const codeToIndex = new Map(accountCodes.map((c, i) => [c, i]));
-    const targetCurrency = chartYAxisCurrency as CurrencySymbol;
+    const targetCurrency = displayCurrency as CurrencySymbol;
     const filteredAccounts = accountCodes.map((code) => accounts[accountCodes.indexOf(code)] ?? code);
     const filteredBalanceData = accountCodes.map((code) => {
       const idx = codeToIndex.get(code)!;
@@ -1041,7 +1091,7 @@ const Dashboard: React.FC = () => {
     accountBalanceChartData,
     hasChartData,
     chartRange,
-    chartYAxisCurrency,
+    displayCurrency,
     dashboardDates,
     dateRangeSliderFullYears,
   ]);
@@ -1391,11 +1441,41 @@ const Dashboard: React.FC = () => {
     });
   }, [tablesDashboardRowsKey, tablesDashboardRowsBase]);
 
-  const tablesBlocRowsForAggregates = useMemo(() => {
+  /** Records string pour le filtre multi-valeurs (cascade Excel). */
+  const tablesBlocRowsForValueFilters = useMemo(() => {
     const rows = tablesDashboardRowsBase?.rows ?? [];
-    if (tablesBlocSelectedRowKeys.size === 0) return rows;
-    return rows.filter((r) => tablesBlocSelectedRowKeys.has(r.rowKey));
-  }, [tablesDashboardRowsBase, tablesBlocSelectedRowKeys]);
+    return rows.map(dashboardTableRowToFilterRecord);
+  }, [tablesDashboardRowsBase]);
+
+  const tablesBlocUniqueValuesByColumn = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const col of DASHBOARD_TABLES_TX_FILTER_COLUMNS) {
+      map[col] = uniqueValuesForColumn(tablesBlocRowsForValueFilters, col, tablesBlocColumnValueFilters);
+    }
+    return map;
+  }, [tablesBlocRowsForValueFilters, tablesBlocColumnValueFilters]);
+
+  const tablesBlocValueFiltersActive = hasAnyColumnValueFilter(tablesBlocColumnValueFilters);
+
+  /** Lignes après filtre multi-valeurs (affichage + agrégats). */
+  const tablesBlocFilteredTxRows = useMemo(() => {
+    const rows = tablesDashboardRowsBase?.rows ?? [];
+    if (!tablesBlocValueFiltersActive) return rows;
+    return rows.filter((_, index) => {
+      const rec = tablesBlocRowsForValueFilters[index];
+      return rec ? rowPassesColumnValueFilters(rec, tablesBlocColumnValueFilters) : false;
+    });
+  }, [
+    tablesDashboardRowsBase,
+    tablesBlocRowsForValueFilters,
+    tablesBlocColumnValueFilters,
+    tablesBlocValueFiltersActive,
+  ]);
+
+  const tablesBlocRowsForAggregates = useMemo(() => {
+    if (tablesBlocSelectedRowKeys.size === 0) return tablesBlocFilteredTxRows;
+    return tablesBlocFilteredTxRows.filter((r) => tablesBlocSelectedRowKeys.has(r.rowKey));
+  }, [tablesBlocFilteredTxRows, tablesBlocSelectedRowKeys]);
 
   const tablesDashboardAggregates = useMemo(
     () => buildTablesDashboardAggregatesFromRows(tablesBlocRowsForAggregates),
@@ -1406,10 +1486,30 @@ const Dashboard: React.FC = () => {
   const tablesDashboardData = useMemo(() => {
     if (!tablesDashboardRowsBase) return null;
     return {
-      rows: tablesDashboardRowsBase.rows,
+      rows: tablesBlocFilteredTxRows,
       ...tablesDashboardAggregates,
     };
-  }, [tablesDashboardRowsBase, tablesDashboardAggregates]);
+  }, [tablesDashboardRowsBase, tablesBlocFilteredTxRows, tablesDashboardAggregates]);
+
+  const setTablesBlocTxSortColDir = useCallback(
+    (col: DashboardTablesBlocTxSortCol, dir: DashboardTablesBlocSortDir) => {
+      setTablesBlocTxSort({ col, dir });
+    },
+    []
+  );
+
+  const tablesBlocColumnValueFilterLabel = useCallback(
+    (column: DashboardTablesBlocTxSortCol, raw: string) => {
+      if (column !== 'amount') return raw;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return raw;
+      const disp = convertMovementsToDisplayCurrency(n, displayCurrency as CurrencySymbol);
+      const absDisp = Math.abs(disp);
+      const sign = n >= 0 ? '+' : '−';
+      return `${sign}${formatCurrency(absDisp, displayCurrency)}`;
+    },
+    [displayCurrency]
+  );
 
   const tablesBlocSortedTxRows = useMemo(() => {
     if (!tablesDashboardData) return [];
@@ -1534,6 +1634,34 @@ const Dashboard: React.FC = () => {
     return arr;
   }, [tablesDashboardData, tablesBlocAccountSort]);
 
+  const tablesBlocSortedSummaryByTitle = useMemo(() => {
+    if (!tablesDashboardData) return [];
+    const { col, dir } = tablesBlocTitleSort;
+    const arr = [...tablesDashboardData.summaryByTitle];
+    arr.sort((a, b) => {
+      let c = 0;
+      switch (col) {
+        case 'title':
+          c = dashboardTablesBlocCompareStr(a.title, b.title, dir);
+          break;
+        case 'entrées':
+          c = dashboardTablesBlocCompareNum(a.entrées, b.entrées, dir);
+          break;
+        case 'sorties':
+          c = dashboardTablesBlocCompareNum(a.sorties, b.sorties, dir);
+          break;
+        case 'balance':
+          c = dashboardTablesBlocCompareNum(a.balance, b.balance, dir);
+          break;
+        default:
+          break;
+      }
+      if (c !== 0) return c;
+      return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+    });
+    return arr;
+  }, [tablesDashboardData, tablesBlocTitleSort]);
+
   /** Données tableau par type pour la colonne gauche du bloc Evolution comparée */
   const movementsCompareTableDataA = compareAggA?.byType ?? null;
 
@@ -1607,7 +1735,7 @@ const Dashboard: React.FC = () => {
     if (!yearlyViewDataFiltered || yearlyViewDataFiltered.years.length === 0) return null;
     const { years, totalSortiesByYear, totalEntréesByYear, sortiesByYearByType, entréesByYearByType } = yearlyViewDataFiltered;
     const toDisplay = (amount: number) =>
-      convertMovementsToDisplayCurrency(amount, vueGlobaleYAxisCurrency as CurrencySymbol);
+      convertMovementsToDisplayCurrency(amount, displayCurrency as CurrencySymbol);
     const sortieTypes = yearlyViewDataFiltered.types
       .filter((t) => years.some((y) => (sortiesByYearByType[t]?.[y] ?? 0) > 0))
       .sort((a, b) => {
@@ -1639,7 +1767,7 @@ const Dashboard: React.FC = () => {
       sortiesByTypeByYear: Object.keys(sortiesByTypeByYear).length > 0 ? sortiesByTypeByYear : undefined,
       entréesByTypeByYear: Object.keys(entréesByTypeByYear).length > 0 ? entréesByTypeByYear : undefined,
     };
-  }, [yearlyViewDataFiltered, vueGlobaleYAxisCurrency]);
+  }, [yearlyViewDataFiltered, displayCurrency]);
 
   /** Libellés de la légende du graphe Suivi annuel (barres + courbe Balance). */
   const yearlySummarySeriesLabels = useMemo((): string[] => {
@@ -1695,7 +1823,7 @@ const Dashboard: React.FC = () => {
   /** Convertit les données mensuelles mouvements (GBP) vers la devise d'affichage. */
   const movementsMonthlyChartDataForMovements = useMemo((): MovementsMonthlyChartData | null => {
     if (!movementsMonthlyChartData) return null;
-    const c = movementsYAxisCurrency as CurrencySymbol;
+    const c = displayCurrency as CurrencySymbol;
     return {
       months: movementsMonthlyChartData.months,
       sortiesByMonth: movementsMonthlyChartData.sortiesByMonth.map((v) => convertMovementsToDisplayCurrency(v, c)),
@@ -1720,7 +1848,7 @@ const Dashboard: React.FC = () => {
           )
         : undefined,
     };
-  }, [movementsMonthlyChartData, movementsYAxisCurrency]);
+  }, [movementsMonthlyChartData, displayCurrency]);
 
   /** Labels de séries visibles dans la légende du graphique mensuel mouvements. */
   const movementsMonthlySeriesLabels = useMemo((): string[] => {
@@ -1967,8 +2095,29 @@ const Dashboard: React.FC = () => {
 
   return (
     <main className="flex-1 flex flex-col min-w-0 p-4">
-        <div className="mb-4">
-          <h1 className="text-2xl font-bold text-gray-800">{t('nav.dashboard')}</h1>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
+          <h1 className="text-2xl font-bold text-gray-800">{t('nav.analyses')}</h1>
+          <div
+            className="inline-flex rounded-lg border border-gray-300 bg-white p-0.5 shadow-sm"
+            role="group"
+            aria-label={t('dashboard.settings.displayCurrency')}
+          >
+            {displayCurrencies.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setDisplayCurrencyPersist(value as CurrencySymbol)}
+                aria-pressed={displayCurrency === value}
+                className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                  displayCurrency === value
+                    ? 'bg-gray-800 text-white'
+                    : 'text-gray-700 hover:bg-gray-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
       <GettingStartedChecklist />
@@ -2075,27 +2224,6 @@ const Dashboard: React.FC = () => {
                   <span className="text-gray-500">▼</span>
                 </button>
                 <div className="flex-1 min-h-0 flex flex-col p-3 gap-4 overflow-hidden">
-                    <div className="flex-shrink-0">
-                      <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
-                        {t('dashboard.settings.axisCurrency')}
-                      </label>
-                      <select
-                        value={chartYAxisCurrency}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setChartYAxisCurrency(v);
-                          saveDashboardPref(DASHBOARD_STORAGE_KEYS.chartYAxisCurrency, v);
-                        }}
-                        className="w-full text-sm border border-gray-300 rounded px-2 py-1.5 bg-white text-gray-800"
-                      >
-                        {yAxisCurrencies.map(({ value, label }) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="border-t border-gray-200 my-0" aria-hidden />
                     <div className="flex-shrink-0">
                       <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-2">
                         {t('dashboard.settings.chartHeight')}
@@ -2236,7 +2364,7 @@ const Dashboard: React.FC = () => {
                   balanceData={filteredChartData.balanceData}
                   accountColors={filteredChartData.accountColors}
                   granularity={filteredChartData.granularity}
-                  yAxisCurrency={chartYAxisCurrency}
+                  yAxisCurrency={displayCurrency}
                   trendLinesEnabled={trendLinesByAccount}
                   hiddenSeriesByLabel={hiddenSeriesByLabel}
                   onLegendVisibilityChange={setHiddenSeriesByLabel}
@@ -2286,7 +2414,7 @@ const Dashboard: React.FC = () => {
                         {accountName}
                       </div>
                       <div className="text-sm font-semibold text-white">
-                        {hasEnd ? formatCurrency(balanceEnd, chartYAxisCurrency) : '–'}
+                        {hasEnd ? formatCurrency(balanceEnd, displayCurrency) : '–'}
                       </div>
                       {!isExpanded && balanceDiff !== null && (
                         <div className="mt-1.5 bg-white rounded px-1.5 py-0.5">
@@ -2296,7 +2424,7 @@ const Dashboard: React.FC = () => {
                             }`}
                           >
                             {balanceDiff >= 0 ? '+' : ''}
-                            {formatCurrency(balanceDiff, chartYAxisCurrency)}
+                            {formatCurrency(balanceDiff, displayCurrency)}
                           </span>
                         </div>
                       )}
@@ -2304,18 +2432,18 @@ const Dashboard: React.FC = () => {
                         <div className="mt-2 space-y-1 bg-white/95 rounded px-2 py-1.5 text-xs text-gray-800">
                           <div>
                             <span className="font-medium">{t('dashboard.balanceCard.start')}</span>{' '}
-                            {hasStart ? formatCurrency(balanceStart, chartYAxisCurrency) : '–'}
+                            {hasStart ? formatCurrency(balanceStart, displayCurrency) : '–'}
                           </div>
                           <div>
                             <span className="font-medium">{t('dashboard.balanceCard.end')}</span>{' '}
-                            {hasEnd ? formatCurrency(balanceEnd, chartYAxisCurrency) : '–'}
+                            {hasEnd ? formatCurrency(balanceEnd, displayCurrency) : '–'}
                           </div>
                           {balanceDiff !== null && (
                             <div>
                               <span className="font-medium">{t('dashboard.balanceCard.diff')}</span>{' '}
                               <span className={balanceDiff >= 0 ? 'text-green-600' : 'text-red-600'}>
                                 {balanceDiff >= 0 ? '+' : ''}
-                                {formatCurrency(balanceDiff, chartYAxisCurrency)}
+                                {formatCurrency(balanceDiff, displayCurrency)}
                               </span>
                             </div>
                           )}
@@ -2382,7 +2510,7 @@ const Dashboard: React.FC = () => {
                         {t('dashboard.series.totalBalance')}
                       </div>
                       <div className="text-sm font-semibold text-white">
-                        {hasAnyEnd ? formatCurrency(totalEnd, chartYAxisCurrency) : '–'}
+                        {hasAnyEnd ? formatCurrency(totalEnd, displayCurrency) : '–'}
                       </div>
                       {!isExpanded && totalDiff !== null && (
                         <div className="mt-1.5 bg-white rounded px-1.5 py-0.5">
@@ -2392,7 +2520,7 @@ const Dashboard: React.FC = () => {
                             }`}
                           >
                             {totalDiff >= 0 ? '+' : ''}
-                            {formatCurrency(totalDiff, chartYAxisCurrency)}
+                            {formatCurrency(totalDiff, displayCurrency)}
                           </span>
                         </div>
                       )}
@@ -2400,18 +2528,18 @@ const Dashboard: React.FC = () => {
                         <div className="mt-2 space-y-1 bg-white/95 rounded px-2 py-1.5 text-xs text-gray-800">
                           <div>
                             <span className="font-medium">{t('dashboard.balanceCard.start')}</span>{' '}
-                            {hasAnyStart ? formatCurrency(totalStart, chartYAxisCurrency) : '–'}
+                            {hasAnyStart ? formatCurrency(totalStart, displayCurrency) : '–'}
                           </div>
                           <div>
                             <span className="font-medium">{t('dashboard.balanceCard.end')}</span>{' '}
-                            {hasAnyEnd ? formatCurrency(totalEnd, chartYAxisCurrency) : '–'}
+                            {hasAnyEnd ? formatCurrency(totalEnd, displayCurrency) : '–'}
                           </div>
                           {totalDiff !== null && (
                             <div>
                               <span className="font-medium">{t('dashboard.balanceCard.diff')}</span>{' '}
                               <span className={totalDiff >= 0 ? 'text-green-600' : 'text-red-600'}>
                                 {totalDiff >= 0 ? '+' : ''}
-                                {formatCurrency(totalDiff, chartYAxisCurrency)}
+                                {formatCurrency(totalDiff, displayCurrency)}
                               </span>
                             </div>
                           )}
@@ -2442,7 +2570,7 @@ const Dashboard: React.FC = () => {
                 <AccountBalanceStockChart
                   periods={stockChartData.periods}
                   balanceData={stockChartData.balanceData}
-                  yAxisCurrency={chartYAxisCurrency}
+                  yAxisCurrency={displayCurrency}
                   height={220}
                 />
               </div>
@@ -2540,26 +2668,6 @@ const Dashboard: React.FC = () => {
                   <span className="text-gray-500">▼</span>
                 </button>
                 <div className="flex-1 min-h-0 flex flex-col p-3 gap-4 overflow-hidden">
-                  <div className="flex-shrink-0">
-                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
-                      {t('dashboard.settings.displayCurrency')}
-                    </label>
-                    <select
-                      value={movementsYAxisCurrency}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setMovementsYAxisCurrency(v);
-                        saveDashboardPref(DASHBOARD_STORAGE_KEYS.movementsYAxisCurrency, v);
-                      }}
-                      className="w-full text-sm border border-gray-300 rounded px-2 py-1.5 bg-white text-gray-800"
-                    >
-                      {yAxisCurrencies.map(({ value, label }) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                   <div className="flex-shrink-0">
                     <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-2">
                       {t('dashboard.settings.monthlyChartHeight')}
@@ -2683,7 +2791,7 @@ const Dashboard: React.FC = () => {
             <div className="w-full rounded-lg border border-gray-200 bg-gray-50/50 p-3">
               <MovementsBalanceHorizontalBar
                 data={movementsMonthlyChartDataForMovements}
-                currency={movementsYAxisCurrency}
+                currency={displayCurrency}
                 hiddenSeriesByLabel={hiddenMonthlySeriesByLabel}
               />
             </div>
@@ -2693,7 +2801,7 @@ const Dashboard: React.FC = () => {
             <div className="w-full rounded-lg border border-gray-200 bg-gray-50/50 p-3">
               <MovementsMonthlyChart
                 data={movementsMonthlyChartDataForMovements}
-                currency={movementsYAxisCurrency}
+                currency={displayCurrency}
                 height={movementsMonthlyChartHeightPx}
                 hiddenSeriesByLabel={hiddenMonthlySeriesByLabel}
                 onLegendVisibilityChange={setHiddenMonthlySeriesByLabel}
@@ -2792,26 +2900,6 @@ const Dashboard: React.FC = () => {
                   <span className="text-gray-500">▼</span>
                 </button>
                 <div className="flex-1 min-h-0 flex flex-col p-3 gap-4 overflow-hidden">
-                  <div className="flex-shrink-0">
-                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
-                      {t('dashboard.settings.displayCurrency')}
-                    </label>
-                    <select
-                      value={movementsCompareYAxisCurrency}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setMovementsCompareYAxisCurrency(v);
-                        saveDashboardPref(DASHBOARD_STORAGE_KEYS.movementsCompareYAxisCurrency, v);
-                      }}
-                      className="w-full text-sm border border-gray-300 rounded px-2 py-1.5 bg-white text-gray-800"
-                    >
-                      {yAxisCurrencies.map(({ value, label }) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                   <div className="flex-shrink-0">
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
@@ -2945,17 +3033,17 @@ const Dashboard: React.FC = () => {
                       <MovementsPieChart
                         segments={movementsComparePieSegmentsA.map((s) => ({
                           ...s,
-                          value: convertMovementsToDisplayCurrency(s.value, movementsCompareYAxisCurrency as CurrencySymbol),
+                          value: convertMovementsToDisplayCurrency(s.value, displayCurrency as CurrencySymbol),
                         }))}
                         totalSorties={convertMovementsToDisplayCurrency(
                           movementsCompareTableDataA.totalSorties,
-                          movementsCompareYAxisCurrency as CurrencySymbol
+                          displayCurrency as CurrencySymbol
                         )}
                         totalEntrées={convertMovementsToDisplayCurrency(
                           movementsCompareTableDataA.totalEntrées,
-                          movementsCompareYAxisCurrency as CurrencySymbol
+                          displayCurrency as CurrencySymbol
                         )}
-                        yAxisCurrency={movementsCompareYAxisCurrency}
+                        yAxisCurrency={displayCurrency}
                       />
                     </div>
                   )}
@@ -2991,7 +3079,7 @@ const Dashboard: React.FC = () => {
                                 <td className="px-3 py-2 text-right border-r border-gray-200 bg-red-50/50 tabular-nums">
                                   {typeSorties != null ? (
                                     <>
-                                      −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.sortiesByType[typeSorties], movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                                      −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.sortiesByType[typeSorties], displayCurrency as CurrencySymbol), displayCurrency)}
                                       {pctSorties != null && movementsCompareShowPct && (
                                         <span className={pctSorties >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                           {' '}({pctSorties >= 0 ? '+' : ''}{pctSorties.toFixed(1)}%)
@@ -3004,7 +3092,7 @@ const Dashboard: React.FC = () => {
                                 <td className="px-3 py-2 text-right border-gray-200 bg-green-50/50 tabular-nums">
                                   {typeEntrées != null ? (
                                     <>
-                                      +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.entréesByType[typeEntrées], movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                                      +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.entréesByType[typeEntrées], displayCurrency as CurrencySymbol), displayCurrency)}
                                       {pctEntrées != null && movementsCompareShowPct && (
                                         <span className={pctEntrées >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                           {' '}({pctEntrées >= 0 ? '+' : ''}{pctEntrées.toFixed(1)}%)
@@ -3022,7 +3110,7 @@ const Dashboard: React.FC = () => {
                         <tr className="font-semibold bg-gray-50">
                           <td className="sticky bottom-8 z-10 px-3 py-2 border-t border-r border-gray-200 bg-red-100 shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">{t('dashboard.columns.total')}</td>
                           <td className="sticky bottom-8 z-10 px-3 py-2 text-right border-t border-r border-gray-200 bg-red-100 tabular-nums shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">
-                            −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.totalSorties, movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                            −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.totalSorties, displayCurrency as CurrencySymbol), displayCurrency)}
                             {movementsCompareShowPct && movementsCompareTableDataB && movementsCompareTableDataB.totalSorties !== 0 && (
                               <span className={((movementsCompareTableDataA.totalSorties - movementsCompareTableDataB.totalSorties) / movementsCompareTableDataB.totalSorties) * 100 >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                 {' '}({((movementsCompareTableDataA.totalSorties - movementsCompareTableDataB.totalSorties) / movementsCompareTableDataB.totalSorties) * 100 >= 0 ? '+' : ''}{(((movementsCompareTableDataA.totalSorties - movementsCompareTableDataB.totalSorties) / movementsCompareTableDataB.totalSorties) * 100).toFixed(1)}%)
@@ -3031,7 +3119,7 @@ const Dashboard: React.FC = () => {
                           </td>
                           <td className="sticky bottom-8 z-10 px-3 py-2 border-t border-r border-gray-200 bg-green-100 shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">{t('dashboard.columns.total')}</td>
                           <td className="sticky bottom-8 z-10 px-3 py-2 text-right border-t border-gray-200 bg-green-100 tabular-nums shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">
-                            +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.totalEntrées, movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                            +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataA.totalEntrées, displayCurrency as CurrencySymbol), displayCurrency)}
                             {movementsCompareShowPct && movementsCompareTableDataB && movementsCompareTableDataB.totalEntrées !== 0 && (
                               <span className={((movementsCompareTableDataA.totalEntrées - movementsCompareTableDataB.totalEntrées) / movementsCompareTableDataB.totalEntrées) * 100 >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                 {' '}({((movementsCompareTableDataA.totalEntrées - movementsCompareTableDataB.totalEntrées) / movementsCompareTableDataB.totalEntrées) * 100 >= 0 ? '+' : ''}{(((movementsCompareTableDataA.totalEntrées - movementsCompareTableDataB.totalEntrées) / movementsCompareTableDataB.totalEntrées) * 100).toFixed(1)}%)
@@ -3049,7 +3137,7 @@ const Dashboard: React.FC = () => {
                               const pctBalance = balanceB !== 0 ? ((balance - balanceB) / balanceB) * 100 : null;
                               return (
                                 <>
-                                  {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(balance, movementsCompareYAxisCurrency as CurrencySymbol)), movementsCompareYAxisCurrency)}
+                                  {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(balance, displayCurrency as CurrencySymbol)), displayCurrency)}
                                   {pctBalance != null && movementsCompareShowPct && (
                                     <span className={pctBalance >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                       {' '}({pctBalance >= 0 ? '+' : ''}{pctBalance.toFixed(1)}%)
@@ -3081,7 +3169,7 @@ const Dashboard: React.FC = () => {
                               <tr key={`compare-a-${account}`} className="border-b border-gray-100">
                                 <td className="px-3 py-2 border-r border-gray-200 bg-gray-50/50">{account}</td>
                                 <td className={`px-3 py-2 text-right border-gray-200 tabular-nums ${balance >= 0 ? 'text-green-700 bg-green-50/50' : 'text-red-700 bg-red-50/50'}`}>
-                                  {balance >= 0 ? `+${formatCurrency(convertMovementsToDisplayCurrency(balance, movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}` : `−${formatCurrency(convertMovementsToDisplayCurrency(Math.abs(balance), movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}`}
+                                  {balance >= 0 ? `+${formatCurrency(convertMovementsToDisplayCurrency(balance, displayCurrency as CurrencySymbol), displayCurrency)}` : `−${formatCurrency(convertMovementsToDisplayCurrency(Math.abs(balance), displayCurrency as CurrencySymbol), displayCurrency)}`}
                                   {pct != null && movementsCompareShowPct && (
                                     <span className={pct >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                       {' '}({pct >= 0 ? '+' : ''}{pct.toFixed(1)}%)
@@ -3103,7 +3191,7 @@ const Dashboard: React.FC = () => {
                                 const pctTotal = totalB !== 0 ? ((total - totalB) / totalB) * 100 : null;
                                 return (
                                   <>
-                                    {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(total, movementsCompareYAxisCurrency as CurrencySymbol)), movementsCompareYAxisCurrency)}
+                                    {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(total, displayCurrency as CurrencySymbol)), displayCurrency)}
                                     {pctTotal != null && movementsCompareShowPct && (
                                       <span className={pctTotal >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                         {' '}({pctTotal >= 0 ? '+' : ''}{pctTotal.toFixed(1)}%)
@@ -3152,17 +3240,17 @@ const Dashboard: React.FC = () => {
                       <MovementsPieChart
                         segments={movementsComparePieSegmentsB.map((s) => ({
                           ...s,
-                          value: convertMovementsToDisplayCurrency(s.value, movementsCompareYAxisCurrency as CurrencySymbol),
+                          value: convertMovementsToDisplayCurrency(s.value, displayCurrency as CurrencySymbol),
                         }))}
                         totalSorties={convertMovementsToDisplayCurrency(
                           movementsCompareTableDataB.totalSorties,
-                          movementsCompareYAxisCurrency as CurrencySymbol
+                          displayCurrency as CurrencySymbol
                         )}
                         totalEntrées={convertMovementsToDisplayCurrency(
                           movementsCompareTableDataB.totalEntrées,
-                          movementsCompareYAxisCurrency as CurrencySymbol
+                          displayCurrency as CurrencySymbol
                         )}
-                        yAxisCurrency={movementsCompareYAxisCurrency}
+                        yAxisCurrency={displayCurrency}
                       />
                     </div>
                   )}
@@ -3198,7 +3286,7 @@ const Dashboard: React.FC = () => {
                                 <td className="px-3 py-2 text-right border-r border-gray-200 bg-red-50/50 tabular-nums">
                                   {typeSorties != null ? (
                                     <>
-                                      −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.sortiesByType[typeSorties], movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                                      −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.sortiesByType[typeSorties], displayCurrency as CurrencySymbol), displayCurrency)}
                                       {pctSorties != null && movementsCompareShowPct && (
                                         <span className={pctSorties >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                           {' '}({pctSorties >= 0 ? '+' : ''}{pctSorties.toFixed(1)}%)
@@ -3211,7 +3299,7 @@ const Dashboard: React.FC = () => {
                                 <td className="px-3 py-2 text-right border-gray-200 bg-green-50/50 tabular-nums">
                                   {typeEntrées != null ? (
                                     <>
-                                      +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.entréesByType[typeEntrées], movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                                      +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.entréesByType[typeEntrées], displayCurrency as CurrencySymbol), displayCurrency)}
                                       {pctEntrées != null && movementsCompareShowPct && (
                                         <span className={pctEntrées >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                           {' '}({pctEntrées >= 0 ? '+' : ''}{pctEntrées.toFixed(1)}%)
@@ -3229,7 +3317,7 @@ const Dashboard: React.FC = () => {
                         <tr className="font-semibold bg-gray-50">
                           <td className="sticky bottom-8 z-10 px-3 py-2 border-t border-r border-gray-200 bg-red-100 shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">{t('dashboard.columns.total')}</td>
                           <td className="sticky bottom-8 z-10 px-3 py-2 text-right border-t border-r border-gray-200 bg-red-100 tabular-nums shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">
-                            −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.totalSorties, movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                            −{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.totalSorties, displayCurrency as CurrencySymbol), displayCurrency)}
                             {movementsCompareShowPct && movementsCompareTableDataA && movementsCompareTableDataA.totalSorties !== 0 && (
                               <span className={((movementsCompareTableDataB.totalSorties - movementsCompareTableDataA.totalSorties) / movementsCompareTableDataA.totalSorties) * 100 >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                 {' '}({((movementsCompareTableDataB.totalSorties - movementsCompareTableDataA.totalSorties) / movementsCompareTableDataA.totalSorties) * 100 >= 0 ? '+' : ''}{(((movementsCompareTableDataB.totalSorties - movementsCompareTableDataA.totalSorties) / movementsCompareTableDataA.totalSorties) * 100).toFixed(1)}%)
@@ -3238,7 +3326,7 @@ const Dashboard: React.FC = () => {
                           </td>
                           <td className="sticky bottom-8 z-10 px-3 py-2 border-t border-r border-gray-200 bg-green-100 shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">{t('dashboard.columns.total')}</td>
                           <td className="sticky bottom-8 z-10 px-3 py-2 text-right border-t border-gray-200 bg-green-100 tabular-nums shadow-[0_-1px_0_0_rgba(0,0,0,0.05)]">
-                            +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.totalEntrées, movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}
+                            +{formatCurrency(convertMovementsToDisplayCurrency(movementsCompareTableDataB.totalEntrées, displayCurrency as CurrencySymbol), displayCurrency)}
                             {movementsCompareShowPct && movementsCompareTableDataA && movementsCompareTableDataA.totalEntrées !== 0 && (
                               <span className={((movementsCompareTableDataB.totalEntrées - movementsCompareTableDataA.totalEntrées) / movementsCompareTableDataA.totalEntrées) * 100 >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                 {' '}({((movementsCompareTableDataB.totalEntrées - movementsCompareTableDataA.totalEntrées) / movementsCompareTableDataA.totalEntrées) * 100 >= 0 ? '+' : ''}{(((movementsCompareTableDataB.totalEntrées - movementsCompareTableDataA.totalEntrées) / movementsCompareTableDataA.totalEntrées) * 100).toFixed(1)}%)
@@ -3256,7 +3344,7 @@ const Dashboard: React.FC = () => {
                               const pctBalance = balanceA !== 0 ? ((balance - balanceA) / balanceA) * 100 : null;
                               return (
                                 <>
-                                  {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(balance, movementsCompareYAxisCurrency as CurrencySymbol)), movementsCompareYAxisCurrency)}
+                                  {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(balance, displayCurrency as CurrencySymbol)), displayCurrency)}
                                   {pctBalance != null && movementsCompareShowPct && (
                                     <span className={pctBalance >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                       {' '}({pctBalance >= 0 ? '+' : ''}{pctBalance.toFixed(1)}%)
@@ -3288,7 +3376,7 @@ const Dashboard: React.FC = () => {
                               <tr key={`compare-b-${account}`} className="border-b border-gray-100">
                                 <td className="px-3 py-2 border-r border-gray-200 bg-gray-50/50">{account}</td>
                                 <td className={`px-3 py-2 text-right border-gray-200 tabular-nums ${balance >= 0 ? 'text-green-700 bg-green-50/50' : 'text-red-700 bg-red-50/50'}`}>
-                                  {balance >= 0 ? `+${formatCurrency(convertMovementsToDisplayCurrency(balance, movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}` : `−${formatCurrency(convertMovementsToDisplayCurrency(Math.abs(balance), movementsCompareYAxisCurrency as CurrencySymbol), movementsCompareYAxisCurrency)}`}
+                                  {balance >= 0 ? `+${formatCurrency(convertMovementsToDisplayCurrency(balance, displayCurrency as CurrencySymbol), displayCurrency)}` : `−${formatCurrency(convertMovementsToDisplayCurrency(Math.abs(balance), displayCurrency as CurrencySymbol), displayCurrency)}`}
                                   {pct != null && movementsCompareShowPct && (
                                     <span className={pct >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                       {' '}({pct >= 0 ? '+' : ''}{pct.toFixed(1)}%)
@@ -3310,7 +3398,7 @@ const Dashboard: React.FC = () => {
                                 const pctTotal = totalA !== 0 ? ((total - totalA) / totalA) * 100 : null;
                                 return (
                                   <>
-                                    {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(total, movementsCompareYAxisCurrency as CurrencySymbol)), movementsCompareYAxisCurrency)}
+                                    {sign}{formatCurrency(Math.abs(convertMovementsToDisplayCurrency(total, displayCurrency as CurrencySymbol)), displayCurrency)}
                                     {pctTotal != null && movementsCompareShowPct && (
                                       <span className={pctTotal >= 0 ? 'text-green-600' : 'text-red-600'} style={{ whiteSpace: 'nowrap' }}>
                                         {' '}({pctTotal >= 0 ? '+' : ''}{pctTotal.toFixed(1)}%)
@@ -3415,26 +3503,6 @@ const Dashboard: React.FC = () => {
                     </button>
                     <div className="flex-1 min-h-0 flex flex-col p-3 gap-3 overflow-y-auto">
                       <div className="flex-shrink-0">
-                        <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
-                          {t('dashboard.settings.displayCurrency')}
-                        </label>
-                        <select
-                          value={tablesYAxisCurrency}
-                          onChange={(e) => {
-                            const v = e.target.value;
-                            setTablesYAxisCurrency(v);
-                            saveDashboardPref(DASHBOARD_STORAGE_KEYS.tablesYAxisCurrency, v);
-                          }}
-                          className="w-full text-sm border border-gray-300 rounded px-2 py-1.5 bg-white text-gray-800"
-                        >
-                          {yAxisCurrencies.map(({ value, label }) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="flex-shrink-0">
                         <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-2">
                           {t('dashboard.settings.transactionsTableMaxHeight')}
                         </label>
@@ -3496,6 +3564,22 @@ const Dashboard: React.FC = () => {
                             className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                           />
                           <span>{t('dashboard.series.exits')}</span>
+                        </label>
+                      </div>
+                      <div className="flex-shrink-0 border-t border-gray-200 pt-2 space-y-2">
+                        <span className="text-xs font-medium text-gray-500 uppercase tracking-wide">{t('dashboard.settings.displayOptions')}</span>
+                        <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={tablesShowSumsByTitle}
+                            onChange={(e) => {
+                              const v = e.target.checked;
+                              setTablesShowSumsByTitle(v);
+                              saveDashboardPref(DASHBOARD_STORAGE_KEYS.tablesShowSumsByTitle, String(v));
+                            }}
+                            className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                          />
+                          <span>{t('dashboard.settings.showSumsByTitle')}</span>
                         </label>
                       </div>
                       {tablesDashboardData && (
@@ -3776,155 +3860,68 @@ const Dashboard: React.FC = () => {
                                   aria-label={t('dashboard.tables.selectAllAria')}
                                 />
                               </th>
-                              <th
-                                className="px-3 py-2 border-b border-gray-200 w-14 tabular-nums"
-                                aria-sort={dashboardTablesBlocAriaSort(tablesBlocTxSort.col, 'index', tablesBlocTxSort.dir)}
-                              >
-                                <button
-                                  type="button"
-                                  title={t('dashboard.sortBy.index')}
-                                  onClick={() =>
-                                    setTablesBlocTxSort((prev) =>
-                                      prev.col === 'index'
-                                        ? { col: 'index', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                                        : { col: 'index', dir: 'asc' }
-                                    )
-                                  }
-                                  className="inline-flex w-full items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent"
-                                >
-                                  {t('dashboard.columns.index')}
-                                  {tablesBlocTxSort.col === 'index' && (
-                                    <span className="font-normal tabular-nums text-gray-500" aria-hidden>
-                                      {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
+                              {DASHBOARD_TABLES_TX_FILTER_COLUMNS.map((col) => {
+                                const isAmount = col === 'amount';
+                                const isIndex = col === 'index';
+                                return (
+                                  <th
+                                    key={col}
+                                    className={`px-3 py-2 border-b border-gray-200 ${
+                                      isIndex ? 'w-14 tabular-nums' : ''
+                                    } ${isAmount ? 'text-right' : ''}`}
+                                    aria-sort={dashboardTablesBlocAriaSort(
+                                      tablesBlocTxSort.col,
+                                      col,
+                                      tablesBlocTxSort.dir
+                                    )}
+                                  >
+                                    <span
+                                      className={`inline-flex items-center gap-0.5 min-w-0 max-w-full ${
+                                        isAmount ? 'w-full justify-end' : ''
+                                      }`}
+                                    >
+                                      <button
+                                        type="button"
+                                        title={t(`dashboard.sortBy.${col}`)}
+                                        onClick={() =>
+                                          setTablesBlocTxSort((prev) =>
+                                            prev.col === col
+                                              ? { col, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                                              : { col, dir: dashboardTablesBlocDefaultSortDir(col) }
+                                          )
+                                        }
+                                        className={`inline-flex items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent ${
+                                          isAmount ? 'justify-end' : ''
+                                        }`}
+                                      >
+                                        {t(`dashboard.columns.${col}`)}
+                                        {tablesBlocTxSort.col === col && (
+                                          <span
+                                            className="font-normal tabular-nums text-gray-500"
+                                            aria-hidden
+                                          >
+                                            {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
+                                          </span>
+                                        )}
+                                      </button>
+                                      <ColumnValueFilter
+                                        column={col}
+                                        uniqueValues={tablesBlocUniqueValuesByColumn[col] ?? []}
+                                        filters={tablesBlocColumnValueFilters}
+                                        onChange={setTablesBlocColumnValueFilters}
+                                        getLabel={(raw) => tablesBlocColumnValueFilterLabel(col, raw)}
+                                        onSortAsc={() => setTablesBlocTxSortColDir(col, 'asc')}
+                                        onSortDesc={() => setTablesBlocTxSortColDir(col, 'desc')}
+                                      />
                                     </span>
-                                  )}
-                                </button>
-                              </th>
-                              <th
-                                className="px-3 py-2 border-b border-gray-200"
-                                aria-sort={dashboardTablesBlocAriaSort(tablesBlocTxSort.col, 'date', tablesBlocTxSort.dir)}
-                              >
-                                <button
-                                  type="button"
-                                  title={t('dashboard.sortBy.date')}
-                                  onClick={() =>
-                                    setTablesBlocTxSort((prev) =>
-                                      prev.col === 'date'
-                                        ? { col: 'date', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                                        : { col: 'date', dir: 'desc' }
-                                    )
-                                  }
-                                  className="inline-flex w-full items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent"
-                                >
-                                  {t('dashboard.columns.date')}
-                                  {tablesBlocTxSort.col === 'date' && (
-                                    <span className="font-normal tabular-nums text-gray-500" aria-hidden>
-                                      {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
-                                    </span>
-                                  )}
-                                </button>
-                              </th>
-                              <th
-                                className="px-3 py-2 border-b border-gray-200"
-                                aria-sort={dashboardTablesBlocAriaSort(tablesBlocTxSort.col, 'title', tablesBlocTxSort.dir)}
-                              >
-                                <button
-                                  type="button"
-                                  title={t('dashboard.sortBy.title')}
-                                  onClick={() =>
-                                    setTablesBlocTxSort((prev) =>
-                                      prev.col === 'title'
-                                        ? { col: 'title', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                                        : { col: 'title', dir: 'asc' }
-                                    )
-                                  }
-                                  className="inline-flex w-full items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent"
-                                >
-                                  {t('dashboard.columns.title')}
-                                  {tablesBlocTxSort.col === 'title' && (
-                                    <span className="font-normal tabular-nums text-gray-500" aria-hidden>
-                                      {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
-                                    </span>
-                                  )}
-                                </button>
-                              </th>
-                              <th
-                                className="px-3 py-2 border-b border-gray-200"
-                                aria-sort={dashboardTablesBlocAriaSort(tablesBlocTxSort.col, 'type', tablesBlocTxSort.dir)}
-                              >
-                                <button
-                                  type="button"
-                                  title={t('dashboard.sortBy.type')}
-                                  onClick={() =>
-                                    setTablesBlocTxSort((prev) =>
-                                      prev.col === 'type'
-                                        ? { col: 'type', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                                        : { col: 'type', dir: 'asc' }
-                                    )
-                                  }
-                                  className="inline-flex w-full items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent"
-                                >
-                                  {t('dashboard.columns.type')}
-                                  {tablesBlocTxSort.col === 'type' && (
-                                    <span className="font-normal tabular-nums text-gray-500" aria-hidden>
-                                      {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
-                                    </span>
-                                  )}
-                                </button>
-                              </th>
-                              <th
-                                className="px-3 py-2 border-b border-gray-200"
-                                aria-sort={dashboardTablesBlocAriaSort(tablesBlocTxSort.col, 'account', tablesBlocTxSort.dir)}
-                              >
-                                <button
-                                  type="button"
-                                  title={t('dashboard.sortBy.account')}
-                                  onClick={() =>
-                                    setTablesBlocTxSort((prev) =>
-                                      prev.col === 'account'
-                                        ? { col: 'account', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                                        : { col: 'account', dir: 'asc' }
-                                    )
-                                  }
-                                  className="inline-flex w-full items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent"
-                                >
-                                  {t('dashboard.columns.account')}
-                                  {tablesBlocTxSort.col === 'account' && (
-                                    <span className="font-normal tabular-nums text-gray-500" aria-hidden>
-                                      {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
-                                    </span>
-                                  )}
-                                </button>
-                              </th>
-                              <th
-                                className="px-3 py-2 border-b border-gray-200 text-right"
-                                aria-sort={dashboardTablesBlocAriaSort(tablesBlocTxSort.col, 'amount', tablesBlocTxSort.dir)}
-                              >
-                                <button
-                                  type="button"
-                                  title={t('dashboard.sortBy.amount')}
-                                  onClick={() =>
-                                    setTablesBlocTxSort((prev) =>
-                                      prev.col === 'amount'
-                                        ? { col: 'amount', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
-                                        : { col: 'amount', dir: 'desc' }
-                                    )
-                                  }
-                                  className="inline-flex w-full items-center justify-end gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-200/80 rounded border-0 bg-transparent"
-                                >
-                                  {t('dashboard.columns.amount')}
-                                  {tablesBlocTxSort.col === 'amount' && (
-                                    <span className="font-normal tabular-nums text-gray-500" aria-hidden>
-                                      {tablesBlocTxSort.dir === 'asc' ? '↑' : '↓'}
-                                    </span>
-                                  )}
-                                </button>
-                              </th>
+                                  </th>
+                                );
+                              })}
                             </tr>
                           </thead>
                           <tbody>
                             {tablesBlocSortedTxRows.map((row) => {
-                              const disp = convertMovementsToDisplayCurrency(row.amountGbp, tablesYAxisCurrency as CurrencySymbol);
+                              const disp = convertMovementsToDisplayCurrency(row.amountGbp, displayCurrency as CurrencySymbol);
                               const absDisp = Math.abs(disp);
                               return (
                                 <tr
@@ -3959,7 +3956,7 @@ const Dashboard: React.FC = () => {
                                     }`}
                                   >
                                     {row.sens === 'entrée' ? '+' : '−'}
-                                    {formatCurrency(absDisp, tablesYAxisCurrency)}
+                                    {formatCurrency(absDisp, displayCurrency)}
                                   </td>
                                 </tr>
                               );
@@ -3968,13 +3965,31 @@ const Dashboard: React.FC = () => {
                         </table>
                       </div>
                       <div
-                        className="flex-shrink-0 border-t border-gray-200 bg-gray-100 px-3 py-2 text-xs text-gray-600 tabular-nums"
+                        className="flex-shrink-0 border-t border-gray-200 bg-gray-100 px-3 py-2 text-xs text-gray-600 tabular-nums flex flex-wrap items-center gap-x-3 gap-y-1"
                         role="status"
                         aria-live="polite"
                       >
-                        {t('dashboard.tables.transactionsShown', { count: tablesBlocSortedTxRows.length })}
+                        <span>
+                          {tablesBlocValueFiltersActive
+                            ? t('dashboard.tables.transactionsShownFiltered', {
+                                filtered: tablesBlocSortedTxRows.length,
+                                total: tablesDashboardRowsBase?.rows.length ?? 0,
+                              })
+                            : t('dashboard.tables.transactionsShown', {
+                                count: tablesBlocSortedTxRows.length,
+                              })}
+                        </span>
+                        {tablesBlocValueFiltersActive ? (
+                          <button
+                            type="button"
+                            onClick={() => setTablesBlocColumnValueFilters({})}
+                            className="text-blue-700 hover:text-blue-900 underline whitespace-nowrap"
+                          >
+                            {t('dashboard.tables.clearValueFilters')}
+                          </button>
+                        ) : null}
                         {tablesBlocSelectedRowKeys.size > 0 && (
-                          <span className="block sm:inline sm:ml-2 mt-1 sm:mt-0 text-gray-600">
+                          <span className="text-gray-600">
                             {t('dashboard.tables.selectionTotals', { count: tablesBlocSelectedRowKeys.size })}
                           </span>
                         )}
@@ -3982,6 +3997,183 @@ const Dashboard: React.FC = () => {
                     </div>
                     {tablesDashboardData.rows.length === 0 && (
                       <p className="text-sm text-gray-500 text-center py-4">{t('dashboard.tables.noTransactions')}</p>
+                    )}
+                    {tablesShowSumsByTitle && (
+                      <div
+                        className="w-full rounded-lg border border-gray-200 overflow-hidden flex flex-col"
+                        style={{ maxHeight: TABLES_SUMS_BY_TITLE_MAX_HEIGHT_PX }}
+                      >
+                        <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 text-sm font-semibold text-gray-800 flex-shrink-0">
+                          {t('dashboard.tables.sumsByTitle')}
+                        </div>
+                        <div className="flex-1 min-h-0 overflow-auto">
+                          <table className="w-full text-sm">
+                            <thead className="bg-white sticky top-0 z-10">
+                              <tr className="text-left text-xs font-medium text-gray-600 uppercase tracking-wide border-b border-gray-200">
+                                <th
+                                  className="px-3 py-2"
+                                  aria-sort={dashboardTablesBlocAriaSort(
+                                    tablesBlocTitleSort.col,
+                                    'title',
+                                    tablesBlocTitleSort.dir
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    title={t('dashboard.sortBy.title')}
+                                    onClick={() =>
+                                      setTablesBlocTitleSort((prev) =>
+                                        prev.col === 'title'
+                                          ? { col: 'title', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                                          : { col: 'title', dir: 'asc' }
+                                      )
+                                    }
+                                    className="inline-flex w-full items-center gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 rounded border-0 bg-transparent"
+                                  >
+                                    {t('dashboard.columns.title')}
+                                    {tablesBlocTitleSort.col === 'title' && (
+                                      <span className="font-normal tabular-nums text-gray-500" aria-hidden>
+                                        {tablesBlocTitleSort.dir === 'asc' ? '↑' : '↓'}
+                                      </span>
+                                    )}
+                                  </button>
+                                </th>
+                                <th
+                                  className="px-3 py-2 text-right"
+                                  aria-sort={dashboardTablesBlocAriaSort(
+                                    tablesBlocTitleSort.col,
+                                    'entrées',
+                                    tablesBlocTitleSort.dir
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    title={t('dashboard.sortBy.entries')}
+                                    onClick={() =>
+                                      setTablesBlocTitleSort((prev) =>
+                                        prev.col === 'entrées'
+                                          ? { col: 'entrées', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                                          : { col: 'entrées', dir: 'desc' }
+                                      )
+                                    }
+                                    className="inline-flex w-full items-center justify-end gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 rounded border-0 bg-transparent"
+                                  >
+                                    {t('dashboard.series.entries')}
+                                    {tablesBlocTitleSort.col === 'entrées' && (
+                                      <span className="font-normal tabular-nums text-gray-500" aria-hidden>
+                                        {tablesBlocTitleSort.dir === 'asc' ? '↑' : '↓'}
+                                      </span>
+                                    )}
+                                  </button>
+                                </th>
+                                <th
+                                  className="px-3 py-2 text-right"
+                                  aria-sort={dashboardTablesBlocAriaSort(
+                                    tablesBlocTitleSort.col,
+                                    'sorties',
+                                    tablesBlocTitleSort.dir
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    title={t('dashboard.sortBy.exits')}
+                                    onClick={() =>
+                                      setTablesBlocTitleSort((prev) =>
+                                        prev.col === 'sorties'
+                                          ? { col: 'sorties', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                                          : { col: 'sorties', dir: 'desc' }
+                                      )
+                                    }
+                                    className="inline-flex w-full items-center justify-end gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 rounded border-0 bg-transparent"
+                                  >
+                                    {t('dashboard.series.exits')}
+                                    {tablesBlocTitleSort.col === 'sorties' && (
+                                      <span className="font-normal tabular-nums text-gray-500" aria-hidden>
+                                        {tablesBlocTitleSort.dir === 'asc' ? '↑' : '↓'}
+                                      </span>
+                                    )}
+                                  </button>
+                                </th>
+                                <th
+                                  className="px-3 py-2 text-right"
+                                  aria-sort={dashboardTablesBlocAriaSort(
+                                    tablesBlocTitleSort.col,
+                                    'balance',
+                                    tablesBlocTitleSort.dir
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    title={t('dashboard.sortBy.balance')}
+                                    onClick={() =>
+                                      setTablesBlocTitleSort((prev) =>
+                                        prev.col === 'balance'
+                                          ? { col: 'balance', dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+                                          : { col: 'balance', dir: 'desc' }
+                                      )
+                                    }
+                                    className="inline-flex w-full items-center justify-end gap-1 font-inherit text-inherit uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 rounded border-0 bg-transparent"
+                                  >
+                                    {t('dashboard.series.balance')}
+                                    {tablesBlocTitleSort.col === 'balance' && (
+                                      <span className="font-normal tabular-nums text-gray-500" aria-hidden>
+                                        {tablesBlocTitleSort.dir === 'asc' ? '↑' : '↓'}
+                                      </span>
+                                    )}
+                                  </button>
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {tablesBlocSortedSummaryByTitle.length === 0 ? (
+                                <tr>
+                                  <td colSpan={4} className="px-3 py-4 text-center text-sm text-gray-500">
+                                    {t('dashboard.tables.noSumsByTitle')}
+                                  </td>
+                                </tr>
+                              ) : (
+                                tablesBlocSortedSummaryByTitle.map((r) => {
+                                  const displayTitle =
+                                    r.title.trim() === '' ? t('dashboard.tables.untitledTitle') : r.title;
+                                  return (
+                                    <tr key={`st-${r.title || '__empty__'}`} className="border-b border-gray-100">
+                                      <td className="px-3 py-2 text-gray-800 max-w-[280px] truncate" title={displayTitle}>
+                                        {displayTitle}
+                                      </td>
+                                      <td className="px-3 py-2 text-right tabular-nums text-green-700">
+                                        {r.entrées > 0
+                                          ? `+${formatCurrency(convertMovementsToDisplayCurrency(r.entrées, displayCurrency as CurrencySymbol), displayCurrency)}`
+                                          : '–'}
+                                      </td>
+                                      <td className="px-3 py-2 text-right tabular-nums text-red-700">
+                                        {r.sorties > 0
+                                          ? `−${formatCurrency(convertMovementsToDisplayCurrency(r.sorties, displayCurrency as CurrencySymbol), displayCurrency)}`
+                                          : '–'}
+                                      </td>
+                                      <td
+                                        className={`px-3 py-2 text-right tabular-nums font-medium ${
+                                          r.balance >= 0 ? 'text-green-700' : 'text-red-700'
+                                        }`}
+                                      >
+                                        {r.balance >= 0 ? '+' : '−'}
+                                        {formatCurrency(
+                                          Math.abs(
+                                            convertMovementsToDisplayCurrency(
+                                              r.balance,
+                                              displayCurrency as CurrencySymbol
+                                            )
+                                          ),
+                                          displayCurrency
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
                     )}
                     <div className="flex flex-col xl:flex-row gap-4 w-full items-stretch">
                       <div className="min-w-0 shrink xl:flex-[1] xl:basis-0 rounded-lg border border-gray-200 overflow-hidden flex flex-col">
@@ -4051,8 +4243,8 @@ const Dashboard: React.FC = () => {
                                   <td className="px-2 py-1.5 text-right tabular-nums text-green-700 font-medium whitespace-nowrap">
                                     +
                                     {formatCurrency(
-                                      convertMovementsToDisplayCurrency(r.entrées, tablesYAxisCurrency as CurrencySymbol),
-                                      tablesYAxisCurrency
+                                      convertMovementsToDisplayCurrency(r.entrées, displayCurrency as CurrencySymbol),
+                                      displayCurrency
                                     )}
                                   </td>
                                 </tr>
@@ -4128,8 +4320,8 @@ const Dashboard: React.FC = () => {
                                   <td className="px-2 py-1.5 text-right tabular-nums text-red-700 font-medium whitespace-nowrap">
                                     −
                                     {formatCurrency(
-                                      convertMovementsToDisplayCurrency(r.sorties, tablesYAxisCurrency as CurrencySymbol),
-                                      tablesYAxisCurrency
+                                      convertMovementsToDisplayCurrency(r.sorties, displayCurrency as CurrencySymbol),
+                                      displayCurrency
                                     )}
                                   </td>
                                 </tr>
@@ -4250,12 +4442,12 @@ const Dashboard: React.FC = () => {
                                   <td className="px-3 py-2 text-gray-800">{r.account}</td>
                                   <td className="px-3 py-2 text-right tabular-nums text-green-700">
                                     {r.entrées > 0
-                                      ? `+${formatCurrency(convertMovementsToDisplayCurrency(r.entrées, tablesYAxisCurrency as CurrencySymbol), tablesYAxisCurrency)}`
+                                      ? `+${formatCurrency(convertMovementsToDisplayCurrency(r.entrées, displayCurrency as CurrencySymbol), displayCurrency)}`
                                       : '–'}
                                   </td>
                                   <td className="px-3 py-2 text-right tabular-nums text-red-700">
                                     {r.sorties > 0
-                                      ? `−${formatCurrency(convertMovementsToDisplayCurrency(r.sorties, tablesYAxisCurrency as CurrencySymbol), tablesYAxisCurrency)}`
+                                      ? `−${formatCurrency(convertMovementsToDisplayCurrency(r.sorties, displayCurrency as CurrencySymbol), displayCurrency)}`
                                       : '–'}
                                   </td>
                                   <td
@@ -4265,8 +4457,8 @@ const Dashboard: React.FC = () => {
                                   >
                                     {r.balance >= 0 ? '+' : '−'}
                                     {formatCurrency(
-                                      Math.abs(convertMovementsToDisplayCurrency(r.balance, tablesYAxisCurrency as CurrencySymbol)),
-                                      tablesYAxisCurrency
+                                      Math.abs(convertMovementsToDisplayCurrency(r.balance, displayCurrency as CurrencySymbol)),
+                                      displayCurrency
                                     )}
                                   </td>
                                 </tr>
@@ -4288,8 +4480,8 @@ const Dashboard: React.FC = () => {
                         <span className="font-semibold text-green-700 tabular-nums">
                           +
                           {formatCurrency(
-                            convertMovementsToDisplayCurrency(tablesDashboardData.totalEntrées, tablesYAxisCurrency as CurrencySymbol),
-                            tablesYAxisCurrency
+                            convertMovementsToDisplayCurrency(tablesDashboardData.totalEntrées, displayCurrency as CurrencySymbol),
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -4298,8 +4490,8 @@ const Dashboard: React.FC = () => {
                         <span className="font-semibold text-red-700 tabular-nums">
                           −
                           {formatCurrency(
-                            convertMovementsToDisplayCurrency(tablesDashboardData.totalSorties, tablesYAxisCurrency as CurrencySymbol),
-                            tablesYAxisCurrency
+                            convertMovementsToDisplayCurrency(tablesDashboardData.totalSorties, displayCurrency as CurrencySymbol),
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -4312,8 +4504,8 @@ const Dashboard: React.FC = () => {
                         >
                           {tablesDashboardData.balance >= 0 ? '+' : '−'}
                           {formatCurrency(
-                            Math.abs(convertMovementsToDisplayCurrency(tablesDashboardData.balance, tablesYAxisCurrency as CurrencySymbol)),
-                            tablesYAxisCurrency
+                            Math.abs(convertMovementsToDisplayCurrency(tablesDashboardData.balance, displayCurrency as CurrencySymbol)),
+                            displayCurrency
                           )}
                         </span>
                       </div>
@@ -4407,26 +4599,6 @@ const Dashboard: React.FC = () => {
                   <span className="text-gray-500">▼</span>
                 </button>
                 <div className="flex-1 min-h-0 flex flex-col p-3 gap-4 overflow-hidden">
-                  <div className="flex-shrink-0">
-                    <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">
-                      {t('dashboard.settings.displayCurrency')}
-                    </label>
-                    <select
-                      value={vueGlobaleYAxisCurrency}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setVueGlobaleYAxisCurrency(v);
-                        saveDashboardPref(DASHBOARD_STORAGE_KEYS.vueGlobaleYAxisCurrency, v);
-                      }}
-                      className="w-full text-sm border border-gray-300 rounded px-2 py-1.5 bg-white text-gray-800"
-                    >
-                      {yAxisCurrencies.map(({ value, label }) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                   {yearlyViewData && yearlyViewData.years.length > 0 && (
                     <div className="flex-shrink-0">
                       <label className="block text-xs font-medium text-gray-500 uppercase tracking-wide mb-2">
@@ -4761,11 +4933,11 @@ const Dashboard: React.FC = () => {
                                 </td>
                                 {yearlyViewDataFiltered.years.map((year, yearIndex) => {
                                   const entrées = yearlyViewDataFiltered.entréesByYearByType[type]?.[year] ?? 0;
-                                  const entréesD = convertMovementsToDisplayCurrency(entrées, vueGlobaleYAxisCurrency as CurrencySymbol);
+                                  const entréesD = convertMovementsToDisplayCurrency(entrées, displayCurrency as CurrencySymbol);
                                   const yearCellClass = yearIndex > 0 ? 'border-l-2 border-l-gray-300' : '';
                                   return (
                                     <td key={year} className={`px-2 py-1.5 text-right border-gray-200 bg-green-50/30 tabular-nums text-green-800 ${yearCellClass}`}>
-                                      {entrées > 0 ? `+${formatCurrency(entréesD, vueGlobaleYAxisCurrency)}` : '–'}
+                                      {entrées > 0 ? `+${formatCurrency(entréesD, displayCurrency)}` : '–'}
                                     </td>
                                   );
                                 })}
@@ -4777,10 +4949,10 @@ const Dashboard: React.FC = () => {
                             </td>
                             {yearlyViewDataFiltered.years.map((year, yearIndex) => {
                               const entrées = yearlyViewDataFiltered.totalEntréesByYear[year] ?? 0;
-                              const entréesD = convertMovementsToDisplayCurrency(entrées, vueGlobaleYAxisCurrency as CurrencySymbol);
+                              const entréesD = convertMovementsToDisplayCurrency(entrées, displayCurrency as CurrencySymbol);
                               return (
                                 <td key={year} className={`px-2 py-1.5 text-right border-gray-200 tabular-nums font-medium text-green-800 ${yearIndex > 0 ? 'border-l-2 border-l-gray-300' : ''}`}>
-                                  +{formatCurrency(entréesD, vueGlobaleYAxisCurrency)}
+                                  +{formatCurrency(entréesD, displayCurrency)}
                                 </td>
                               );
                             })}
@@ -4834,11 +5006,11 @@ const Dashboard: React.FC = () => {
                                 </td>
                                 {yearlyViewDataFiltered.years.map((year, yearIndex) => {
                                   const sorties = yearlyViewDataFiltered.sortiesByYearByType[type]?.[year] ?? 0;
-                                  const sortiesD = convertMovementsToDisplayCurrency(sorties, vueGlobaleYAxisCurrency as CurrencySymbol);
+                                  const sortiesD = convertMovementsToDisplayCurrency(sorties, displayCurrency as CurrencySymbol);
                                   const yearCellClass = yearIndex > 0 ? 'border-l-2 border-l-gray-300' : '';
                                   return (
                                     <td key={year} className={`px-2 py-1.5 text-right border-gray-200 bg-red-50/30 tabular-nums text-red-800 ${yearCellClass}`}>
-                                      {sorties > 0 ? `−${formatCurrency(sortiesD, vueGlobaleYAxisCurrency)}` : '–'}
+                                      {sorties > 0 ? `−${formatCurrency(sortiesD, displayCurrency)}` : '–'}
                                     </td>
                                   );
                                 })}
@@ -4850,10 +5022,10 @@ const Dashboard: React.FC = () => {
                             </td>
                             {yearlyViewDataFiltered.years.map((year, yearIndex) => {
                               const sorties = yearlyViewDataFiltered.totalSortiesByYear[year] ?? 0;
-                              const sortiesD = convertMovementsToDisplayCurrency(sorties, vueGlobaleYAxisCurrency as CurrencySymbol);
+                              const sortiesD = convertMovementsToDisplayCurrency(sorties, displayCurrency as CurrencySymbol);
                               return (
                                 <td key={year} className={`px-2 py-1.5 text-right border-gray-200 tabular-nums font-medium text-red-800 ${yearIndex > 0 ? 'border-l-2 border-l-gray-300' : ''}`}>
-                                  −{formatCurrency(sortiesD, vueGlobaleYAxisCurrency)}
+                                  −{formatCurrency(sortiesD, displayCurrency)}
                                 </td>
                               );
                             })}
@@ -4864,11 +5036,11 @@ const Dashboard: React.FC = () => {
                             </td>
                             {yearlyViewDataFiltered.years.map((year, yearIndex) => {
                               const balance = (yearlyViewDataFiltered.totalEntréesByYear[year] ?? 0) - (yearlyViewDataFiltered.totalSortiesByYear[year] ?? 0);
-                              const balanceD = convertMovementsToDisplayCurrency(balance, vueGlobaleYAxisCurrency as CurrencySymbol);
+                              const balanceD = convertMovementsToDisplayCurrency(balance, displayCurrency as CurrencySymbol);
                               const yearCellClass = yearIndex > 0 ? 'border-l-2 border-l-gray-300' : '';
                               return (
                                 <td key={year} className={`px-2 py-2 text-right border-gray-200 tabular-nums ${balance >= 0 ? 'text-green-800 bg-green-50' : 'text-red-800 bg-red-50'} ${yearCellClass}`}>
-                                  {(balance >= 0 ? '+' : '') + formatCurrency(balanceD, vueGlobaleYAxisCurrency)}
+                                  {(balance >= 0 ? '+' : '') + formatCurrency(balanceD, displayCurrency)}
                                 </td>
                               );
                             })}
@@ -4883,7 +5055,7 @@ const Dashboard: React.FC = () => {
                 <div className={vueGlobaleShowTable ? 'mt-4' : ''}>
                   <YearlySummaryChart
                     data={yearlyChartData}
-                    currency={vueGlobaleYAxisCurrency}
+                    currency={displayCurrency}
                     height={vueGlobaleChartHeightPx}
                     showTrendLine={vueGlobaleShowTrendLine}
                     showMoyenneEntrées={vueGlobaleShowMoyenneEntrées}

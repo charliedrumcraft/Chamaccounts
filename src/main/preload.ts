@@ -85,6 +85,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   projectsSave: (payload: { projects: import('../shared/projects').ProjectEntry[] }) =>
     ipcRenderer.invoke('projects-save', payload),
   projectsOrphans: () => ipcRenderer.invoke('projects-orphans'),
+  soutienProjectSubtotalsGet: () => ipcRenderer.invoke('soutien-project-subtotals-get'),
+  soutienProjectSubtotalsSave: (payload: {
+    state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+  }) => ipcRenderer.invoke('soutien-project-subtotals-save', payload),
+  soutienTitleCombineGet: () => ipcRenderer.invoke('soutien-title-combine-get'),
+  soutienTitleCombineSave: (payload: {
+    state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+  }) => ipcRenderer.invoke('soutien-title-combine-save', payload),
+  exchangeRatesGet: () => ipcRenderer.invoke('exchange-rates-get'),
+  exchangeRatesSave: (payload: {
+    file: import('../shared/exchangeRates').ExchangeRatesFile;
+  }) => ipcRenderer.invoke('exchange-rates-save', payload),
+  displayCurrenciesGet: () => ipcRenderer.invoke('display-currencies-get'),
+  displayCurrenciesSave: (payload: {
+    file: import('../shared/displayCurrencies').DisplayCurrenciesFile;
+  }) => ipcRenderer.invoke('display-currencies-save', payload),
   annualBudgetGet: () => ipcRenderer.invoke('annual-budget-get'),
   annualBudgetSave: (payload: {
     snapshot: import('../shared/annualBudget').AnnualBudgetSnapshotFile;
@@ -162,6 +178,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('download-import-report'),
   saveFile: (options?: { defaultPath?: string; filters?: { name: string; extensions: string[] }[] }) =>
     ipcRenderer.invoke('save-file', options),
+  exportHtmlToPdf: (payload: { html: string; defaultFileName?: string }) =>
+    ipcRenderer.invoke('export-html-to-pdf', payload),
   readExternalFile: (filePath: string) => ipcRenderer.invoke('read-external-file', filePath),
   writeExternalFile: (filePath: string, content: string) =>
     ipcRenderer.invoke('write-external-file', filePath, content),
@@ -341,6 +359,62 @@ export interface ElectronAPI {
     data?: { orphans: import('../shared/projects').ProjectOrphanInfo[] } | null;
     error?: string;
   }>;
+  soutienProjectSubtotalsGet: () => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+    } | null;
+    error?: string;
+  }>;
+  soutienProjectSubtotalsSave: (payload: {
+    state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+  }) => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+    } | null;
+    error?: string;
+  }>;
+  soutienTitleCombineGet: () => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+    } | null;
+    error?: string;
+  }>;
+  soutienTitleCombineSave: (payload: {
+    state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+  }) => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+    } | null;
+    error?: string;
+  }>;
+  exchangeRatesGet: () => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/exchangeRates').ExchangeRatesFile } | null;
+    error?: string;
+  }>;
+  exchangeRatesSave: (payload: {
+    file: import('../shared/exchangeRates').ExchangeRatesFile;
+  }) => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/exchangeRates').ExchangeRatesFile } | null;
+    error?: string;
+  }>;
+  displayCurrenciesGet: () => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/displayCurrencies').DisplayCurrenciesFile } | null;
+    error?: string;
+  }>;
+  displayCurrenciesSave: (payload: {
+    file: import('../shared/displayCurrencies').DisplayCurrenciesFile;
+  }) => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/displayCurrencies').DisplayCurrenciesFile } | null;
+    error?: string;
+  }>;
   annualBudgetGet: () => Promise<{
     success: boolean;
     data?: { snapshot: import('../shared/annualBudget').AnnualBudgetSnapshotFile } | null;
@@ -474,6 +548,8 @@ export interface ElectronAPI {
     Promise<{ success: boolean; error?: string; canceled?: boolean; path?: string }>;
   saveFile: (options?: { defaultPath?: string; filters?: { name: string; extensions: string[] }[] }) =>
     Promise<{ success: boolean; path?: string; canceled?: boolean; error?: string }>;
+  exportHtmlToPdf: (payload: { html: string; defaultFileName?: string }) =>
+    Promise<{ success: boolean; canceled?: boolean; path?: string; error?: string }>;
   readExternalFile: (filePath: string) => Promise<{ success: boolean; data?: string; error?: string }>;
   writeExternalFile: (filePath: string, content: string) => Promise<{ success: boolean; error?: string }>;
   writeBinaryFile: (filePath: string, base64Content: string) => Promise<{ success: boolean; error?: string }>;

@@ -8,6 +8,7 @@ import {
   mergeImportWizardModels,
   buildDefaultColumnMapping,
   buildValueByStandardName,
+  withRecognisedColumnHints,
   type ImportWizardModel,
   type ImportWizardColumn,
   type ImportWizardRawRow,
@@ -44,6 +45,7 @@ export {
   buildImportWizardModelFromClipboardText,
   mergeImportWizardModels,
   buildDefaultColumnMapping,
+  withRecognisedColumnHints,
   WIZARD_STANDARD_KEYS,
 };
 export type {
@@ -131,10 +133,11 @@ export async function loadSupportImportWizardModel(
   if (csvFiles.length === 0) return null;
 
   let merged: ImportWizardModel | null = null;
+  const effectiveOpts = withRecognisedColumnHints(parseOptions);
   for (const file of csvFiles) {
     const read = await api.readFile(supportImportFile(file));
     if (!read.success || read.data === undefined) continue;
-    const part = buildImportWizardModelFromFileContent(read.data, file, parseOptions);
+    const part = buildImportWizardModelFromFileContent(read.data, file, effectiveOpts);
     if (!part?.rows.length) continue;
     merged = merged ? mergeImportWizardModels(merged, part) : part;
   }

@@ -165,6 +165,62 @@ interface ElectronAPI {
     data?: { orphans: import('../shared/projects').ProjectOrphanInfo[] } | null;
     error?: string;
   }>;
+  soutienProjectSubtotalsGet?: () => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+    } | null;
+    error?: string;
+  }>;
+  soutienProjectSubtotalsSave?: (payload: {
+    state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+  }) => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienProjectSubtotals').SoutienProjectSubtotalPersisted;
+    } | null;
+    error?: string;
+  }>;
+  soutienTitleCombineGet?: () => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+    } | null;
+    error?: string;
+  }>;
+  soutienTitleCombineSave?: (payload: {
+    state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+  }) => Promise<{
+    success: boolean;
+    data?: {
+      state: import('../shared/soutienTitleCombine').SoutienTitleCombinePersisted;
+    } | null;
+    error?: string;
+  }>;
+  exchangeRatesGet?: () => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/exchangeRates').ExchangeRatesFile } | null;
+    error?: string;
+  }>;
+  exchangeRatesSave?: (payload: {
+    file: import('../shared/exchangeRates').ExchangeRatesFile;
+  }) => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/exchangeRates').ExchangeRatesFile } | null;
+    error?: string;
+  }>;
+  displayCurrenciesGet?: () => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/displayCurrencies').DisplayCurrenciesFile } | null;
+    error?: string;
+  }>;
+  displayCurrenciesSave?: (payload: {
+    file: import('../shared/displayCurrencies').DisplayCurrenciesFile;
+  }) => Promise<{
+    success: boolean;
+    data?: { file: import('../shared/displayCurrencies').DisplayCurrenciesFile } | null;
+    error?: string;
+  }>;
   annualBudgetGet?: () => Promise<{
     success: boolean;
     data?: { snapshot: import('../shared/annualBudget').AnnualBudgetSnapshotFile } | null;
@@ -308,6 +364,18 @@ interface ElectronAPI {
     filters?: { name: string; extensions: string[] }[];
     allowMultiple?: boolean;
   }) => Promise<{ success: boolean; path?: string; paths?: string[]; canceled?: boolean; error?: string }>;
+  saveFile?: (options?: {
+    defaultPath?: string;
+    filters?: { name: string; extensions: string[] }[];
+  }) => Promise<{ success: boolean; path?: string; canceled?: boolean; error?: string }>;
+  exportHtmlToPdf?: (payload: {
+    html: string;
+    defaultFileName?: string;
+  }) => Promise<{ success: boolean; canceled?: boolean; path?: string; error?: string }>;
+  writeBinaryFile?: (
+    filePath: string,
+    base64Content: string
+  ) => Promise<{ success: boolean; error?: string }>;
   readExternalFile?: (path: string) => Promise<{ success: boolean; data?: string; error?: string }>;
   exportDataFolderZip?: () => Promise<{
     success: boolean;

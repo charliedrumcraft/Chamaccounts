@@ -9,15 +9,19 @@ import {
   currencyDisplaySymbol,
   type WorkingCurrenciesConfig,
 } from '@/shared/workingCurrencies';
+import {
+  LEGACY_EXCHANGE_RATE_LS_KEYS,
+  exchangeRateStorageKeys,
+} from '@/shared/exchangeRates';
 import type { PrimaryMappingRates } from '@/shared/transactionsImportMappingPolicy';
 
 const LEGACY_KEYS = {
-  eurGbpManual: 'settings-eurgbp-manual',
-  chfGbpManual: 'settings-chfgbp-manual',
-  eurGbpUseLive: 'settings-eurgbp-use-live',
-  chfGbpUseLive: 'settings-chfgbp-use-live',
-  eurGbpLiveRate: 'settings-eurgbp-live-rate',
-  chfGbpLiveRate: 'settings-chfgbp-live-rate',
+  eurGbpManual: LEGACY_EXCHANGE_RATE_LS_KEYS.EURGBP.manual,
+  chfGbpManual: LEGACY_EXCHANGE_RATE_LS_KEYS.CHFGBP.manual,
+  eurGbpUseLive: LEGACY_EXCHANGE_RATE_LS_KEYS.EURGBP.useLive,
+  chfGbpUseLive: LEGACY_EXCHANGE_RATE_LS_KEYS.CHFGBP.useLive,
+  eurGbpLiveRate: LEGACY_EXCHANGE_RATE_LS_KEYS.EURGBP.liveRate,
+  chfGbpLiveRate: LEGACY_EXCHANGE_RATE_LS_KEYS.CHFGBP.liveRate,
 } as const;
 
 const DEFAULT_EUR_GBP = 0.86;
@@ -40,14 +44,7 @@ export function getCachedWorkingCurrencies(): WorkingCurrenciesConfig {
 }
 
 export function rateStorageKeys(from: string, to: string) {
-  const f = from.toUpperCase();
-  const t = to.toUpperCase();
-  const pair = `${f}${t}`.toLowerCase();
-  return {
-    manual: `settings-rate-${pair}-manual`,
-    useLive: `settings-rate-${pair}-use-live`,
-    liveRate: `settings-rate-${pair}-live-rate`,
-  };
+  return exchangeRateStorageKeys(from, to);
 }
 
 function parseRate(raw: string | null, defaultVal: number): number {

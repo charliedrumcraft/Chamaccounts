@@ -16,6 +16,7 @@ import {
   restoreProfileAfterGuidedTour,
   switchToDataTemplateProfileForTour,
 } from './guidedTourProfileSession';
+import { useSupportModuleEnabled } from '../hooks/useSupportModuleEnabled';
 
 export type GuidedTourMode = 'full' | 'quick';
 
@@ -38,8 +39,10 @@ const GuidedTourContext = createContext<GuidedTourContextValue | null>(null);
 
 const NAV_SETTLE_MS = 400;
 
-function stepsForMode(mode: GuidedTourMode): GuidedTourStep[] {
-  return mode === 'quick' ? GUIDED_TOUR_QUICK_STEPS : GUIDED_TOUR_STEPS;
+function stepsForMode(mode: GuidedTourMode, supportModuleEnabled: boolean): GuidedTourStep[] {
+  const base = mode === 'quick' ? GUIDED_TOUR_QUICK_STEPS : GUIDED_TOUR_STEPS;
+  if (supportModuleEnabled) return base;
+  return base.filter((s) => s.id !== 'support');
 }
 
 export const GuidedTourProvider: React.FC<{
@@ -47,13 +50,16 @@ export const GuidedTourProvider: React.FC<{
   onTourActiveChange?: (active: boolean) => void;
 }> = ({ children, onTourActiveChange }) => {
   const navigate = useNavigate();
+  const supportModuleEnabled = useSupportModuleEnabled();
+  const supportModuleRef = useRef(supportModuleEnabled);
+  supportModuleRef.current = supportModuleEnabled;
   const [active, setActive] = useState(false);
   const [mode, setMode] = useState<GuidedTourMode>('full');
   const [stepIndex, setStepIndex] = useState(0);
   const [ready, setReady] = useState(true);
   const modeRef = useRef<GuidedTourMode>('full');
 
-  const steps = stepsForMode(mode);
+  const steps = stepsForMode(mode, supportModuleEnabled);
   const step = active ? steps[stepIndex] ?? null : null;
   const totalSteps = steps.length;
 
@@ -63,7 +69,7 @@ export const GuidedTourProvider: React.FC<{
 
   const applyStep = useCallback(
     (index: number, tourMode: GuidedTourMode) => {
-      const s = stepsForMode(tourMode)[index];
+      const s = stepsForMode(tourMode, supportModuleRef.current)[index];
       if (!s) return;
       setReady(false);
       if (s.path) {
@@ -111,7 +117,7 @@ export const GuidedTourProvider: React.FC<{
   }, []);
 
   const nextStep = useCallback(() => {
-    const list = stepsForMode(modeRef.current);
+    const list = stepsForMode(modeRef.current, supportModuleRef.current);
     if (stepIndex >= list.length - 1) {
       endTour();
       return;

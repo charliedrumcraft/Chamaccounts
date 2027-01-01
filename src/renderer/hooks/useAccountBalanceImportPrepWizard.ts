@@ -10,6 +10,7 @@ import {
   balanceRowFromMappedDisplayRecord,
   orderedAccountEntries,
   rawRowQuickWarnings,
+  inferAccountBalanceColumnTarget,
   type AbImportWizardParseOptions,
   type AbImportWizardModel,
   type AbImportWizardRawRow,
@@ -72,8 +73,10 @@ export function useAccountBalanceImportPrepWizard(options: {
   const [diskImportFirstLineAsData, setDiskImportFirstLineAsData] = useState(false);
   /** Après import réussi : retirer les lignes importées des CSV du dossier Import (soldes). */
   const [removeImportedFromImportFolder, setRemoveImportedFromImportFolder] = useState(false);
-  /** Cible d’en-tête par colonne : absent = auto (libellé brut), '' = ignorer, sinon DATE ou nom de compte. */
+  /** Cible d’en-tête par colonne : absent = auto (inférence libellé + alias), '' = ignorer, sinon DATE ou nom de compte. */
   const [abColumnTargetUser, setAbColumnTargetUser] = useState<Record<string, string>>({});
+
+  const recognised = useMemo(() => loadRecognisedAccountsFromStorage(), [recognisedAccountsReloadKey]);
 
   const loadWizard = useCallback(async () => {
     const api = (
@@ -94,7 +97,8 @@ export function useAccountBalanceImportPrepWizard(options: {
       const parseOpts: AbImportWizardParseOptions | undefined = diskImportFirstLineAsData
         ? { firstLineAsData: true }
         : undefined;
-      const m = await loadAccountBalanceImportWizardModel(api, parseOpts);
+      const accounts = loadRecognisedAccountsFromStorage();
+      const m = await loadAccountBalanceImportWizardModel(api, parseOpts, accounts);
       setModel(m);
       if (m) {
         setRawCellOverrides({});
@@ -116,8 +120,6 @@ export function useAccountBalanceImportPrepWizard(options: {
     void loadWizard();
   }, [loadWizard, reloadKey, folderReloadToken, recognisedAccountsReloadKey]);
 
-  const recognised = useMemo(() => loadRecognisedAccountsFromStorage(), [recognisedAccountsReloadKey]);
-
   const activeAccounts: AccountBalanceActiveAccount[] = useMemo(
     () =>
       recognised
@@ -131,6 +133,16 @@ export function useAccountBalanceImportPrepWizard(options: {
     return ['DATE', ...ordered.map((e) => e.name)] as string[];
   }, [recognised]);
 
+  /** Cible Auto inférée (libellé + alias données reconnues) par colonne source. */
+  const abColumnTargetInferred = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (!model?.columns.length) return map;
+    for (const col of model.columns) {
+      map[col.key] = inferAccountBalanceColumnTarget(col.label, recognised);
+    }
+    return map;
+  }, [model, recognised]);
+
   const mappedPreviewByRowId = useMemo(() => {
     const map = new Map<
       string,
@@ -138,8 +150,14 @@ export function useAccountBalanceImportPrepWizard(options: {
     >();
     if (!model?.rows.length) return map;
     for (const row of model.rows) {
-      const rec = buildImportRecordFromRawRow(row, model.columns, rawCellOverrides, abColumnTargetUser);
-      const br = balanceRowFromImportRecord(rec);
+      const rec = buildImportRecordFromRawRow(
+        row,
+        model.columns,
+        rawCellOverrides,
+        abColumnTargetUser,
+        recognised
+      );
+      const br = balanceRowFromImportRecord(rec, recognised);
       const base = br ? formatBalanceRowForWizardDisplay(br, recognised) : {};
       const ov = mappedCellOverrides[row.id] ?? {};
       const display: Record<string, string> = {};
@@ -190,8 +208,14 @@ export function useAccountBalanceImportPrepWizard(options: {
 
     if (!mappingWizardActive) {
       for (const row of model.rows) {
-        const rec = buildImportRecordFromRawRow(row, model.columns, rawCellOverrides, abColumnTargetUser);
-        const msgs = rawRowQuickWarnings(rec).map((m) => {
+        const rec = buildImportRecordFromRawRow(
+          row,
+          model.columns,
+          rawCellOverrides,
+          abColumnTargetUser,
+          recognised
+        );
+        const msgs = rawRowQuickWarnings(rec, recognised).map((m) => {
           if (m === 'Date manquante ou colonne date non détectée.') return t('accountBalance.importPrep.warnMissingDate');
           if (m === 'Date invalide ou illisible.') return t('accountBalance.importPrep.warnInvalidDate');
           if (m === 'Aucun solde de compte reconnu sur cette ligne.') return t('accountBalance.importPrep.warnNoBalance');
@@ -519,7 +543,8 @@ export function useAccountBalanceImportPrepWizard(options: {
 
   const applyAccountBalanceWizardClipboardPaste = useCallback(
     (raw: string, parseOptions?: AbImportWizardParseOptions) => {
-      const pasted = buildAbImportWizardModelFromClipboardText(raw, parseOptions);
+      const accounts = loadRecognisedAccountsFromStorage();
+      const pasted = buildAbImportWizardModelFromClipboardText(raw, parseOptions, accounts);
       if (!pasted?.rows.length) {
         setImportWizardMessage(t('accountBalance.importPrep.pasteEmpty'));
         return;
@@ -543,6 +568,7 @@ export function useAccountBalanceImportPrepWizard(options: {
     diskImportFirstLineAsData,
     setDiskImportFirstLineAsData,
     abColumnTargetUser,
+    abColumnTargetInferred,
     updateAbColumnTargetUser,
     mappingWizardActive,
     setMappingWizardActive: setMappingWizardActiveWrapped,

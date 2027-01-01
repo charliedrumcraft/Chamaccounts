@@ -10,6 +10,7 @@ import {
 } from '../services/annualBudgetTracking';
 
 const SHOW_BREAKDOWN_KEY = 'annual-budget-tracking-show-breakdown';
+const HIDE_ZERO_ROWS_KEY = 'annual-budget-tracking-hide-zero-rows';
 
 function loadShowBreakdown(): boolean {
   try {
@@ -19,6 +20,28 @@ function loadShowBreakdown(): boolean {
     /* ignore */
   }
   return true;
+}
+
+function loadHideZeroRows(): boolean {
+  try {
+    const s = localStorage.getItem(HIDE_ZERO_ROWS_KEY);
+    if (s === 'true' || s === 'false') return s === 'true';
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+function isCompletelyZero(forecastGbp: number, actualGbp: number): boolean {
+  return Math.abs(forecastGbp) < 0.005 && Math.abs(actualGbp) < 0.005;
+}
+
+function persistFlag(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    /* ignore */
+  }
 }
 
 function pctLabel(ratio: number | null): string {
@@ -67,6 +90,7 @@ const AnnualBudgetTrackingSection: React.FC<Props> = ({
 }) => {
   const { t } = useTranslation();
   const [showBreakdown, setShowBreakdown] = useState(loadShowBreakdown);
+  const [hideZeroRows, setHideZeroRows] = useState(loadHideZeroRows);
 
   const summary = useMemo(
     () =>
@@ -97,6 +121,21 @@ const AnnualBudgetTrackingSection: React.FC<Props> = ({
       bankLineOptions,
     ]
   );
+
+  const breakdownCategories = useMemo(() => {
+    if (!hideZeroRows) return summary.categories;
+    return summary.categories
+      .map((cat) => ({
+        ...cat,
+        lines: cat.lines.filter(
+          (line) => !isCompletelyZero(line.forecastGbp, line.actualGbp)
+        ),
+      }))
+      .filter(
+        (cat) =>
+          cat.lines.length > 0 || !isCompletelyZero(cat.forecastGbp, cat.actualGbp)
+      );
+  }, [summary.categories, hideZeroRows]);
 
   const elapsed = yearElapsedFraction(selectedYear);
   const incomeRatio = budgetConsumptionRatio(summary.incomeActualGbp, summary.incomeForecastGbp);
@@ -142,7 +181,7 @@ const AnnualBudgetTrackingSection: React.FC<Props> = ({
           </span>
         </button>
         {expanded && (
-          <div className="flex items-center gap-3 border-t border-gray-100 px-4 py-2 sm:border-t-0 sm:border-l sm:py-0">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-100 px-4 py-2 sm:border-t-0 sm:border-l sm:py-0">
             <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer select-none whitespace-nowrap">
               <input
                 type="checkbox"
@@ -150,15 +189,29 @@ const AnnualBudgetTrackingSection: React.FC<Props> = ({
                 onChange={(e) => {
                   const next = e.target.checked;
                   setShowBreakdown(next);
-                  try {
-                    localStorage.setItem(SHOW_BREAKDOWN_KEY, String(next));
-                  } catch {
-                    /* ignore */
-                  }
+                  persistFlag(SHOW_BREAKDOWN_KEY, next);
                 }}
                 className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
               />
               <span>{t('annualBudget.tracking.showBreakdown')}</span>
+            </label>
+            <label
+              className={`flex items-center gap-2 text-sm cursor-pointer select-none whitespace-nowrap ${
+                showBreakdown ? 'text-gray-700' : 'text-gray-400'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={hideZeroRows}
+                disabled={!showBreakdown}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setHideZeroRows(next);
+                  persistFlag(HIDE_ZERO_ROWS_KEY, next);
+                }}
+                className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 disabled:cursor-not-allowed"
+              />
+              <span>{t('annualBudget.tracking.hideZeroRows')}</span>
             </label>
           </div>
         )}
@@ -279,7 +332,7 @@ const AnnualBudgetTrackingSection: React.FC<Props> = ({
                       </tr>
                     </thead>
                     <tbody>
-                      {summary.categories.map((cat) => {
+                      {breakdownCategories.map((cat) => {
                         const isBf = cat.id === ASSETS_BF_CATEGORY_ID;
                         const catRatio = budgetConsumptionRatio(cat.actualGbp, cat.forecastGbp);
                         const catDelta = cat.actualGbp - cat.forecastGbp;

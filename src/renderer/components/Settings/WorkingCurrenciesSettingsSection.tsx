@@ -14,6 +14,7 @@ import {
   rateStorageKeys,
   setCachedWorkingCurrencies,
 } from '../../services/EffectiveExchangeRates';
+import { persistExchangeRatePair } from '../../services/exchangeRatesProfileService';
 import {
   loadUsedCurrenciesInData,
   loadWorkingCurrencies,
@@ -36,22 +37,6 @@ function loadBool(key: string, fallback: boolean): boolean {
     return v === 'true' ? true : v === 'false' ? false : fallback;
   } catch {
     return fallback;
-  }
-}
-
-function saveString(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    /* ignore */
-  }
-}
-
-function saveBool(key: string, value: boolean): void {
-  try {
-    localStorage.setItem(key, String(value));
-  } catch {
-    /* ignore */
   }
 }
 
@@ -133,13 +118,12 @@ const WorkingCurrenciesSettingsSection: React.FC = () => {
 
   const fetchLive = useCallback(async (from: string) => {
     const primary = config.primary.toUpperCase();
-    const keys = rateStorageKeys(from, primary);
     setRateRows((prev) =>
       prev.map((r) => (r.from === from ? { ...r, loading: true, error: null } : r))
     );
     try {
       const result = await ExchangeRateService.getRate(from, primary);
-      saveString(keys.liveRate, String(result.rate));
+      persistExchangeRatePair(from, primary, { liveRate: String(result.rate) });
       setRateRows((prev) =>
         prev.map((r) => (r.from === from ? { ...r, live: result, loading: false } : r))
       );
@@ -206,9 +190,10 @@ const WorkingCurrenciesSettingsSection: React.FC = () => {
     setRefreshMsg(null);
     try {
       for (const row of rateRows) {
-        const keys = rateStorageKeys(row.from, config.primary);
-        saveString(keys.manual, row.manual);
-        saveBool(keys.useLive, row.useLive);
+        persistExchangeRatePair(row.from, config.primary, {
+          manual: row.manual,
+          useLive: row.useLive,
+        });
       }
       const rates = getPrimaryMappingRates(config);
       const result = await SourceDataCSVService.refreshPrimaryRates(rates);
@@ -328,8 +313,7 @@ const WorkingCurrenciesSettingsSection: React.FC = () => {
                   disabled={row.useLive}
                   onChange={(e) => {
                     const v = e.target.value;
-                    const keys = rateStorageKeys(row.from, config.primary);
-                    saveString(keys.manual, v);
+                    persistExchangeRatePair(row.from, config.primary, { manual: v });
                     setRateRows((prev) =>
                       prev.map((r) => (r.from === row.from ? { ...r, manual: v } : r))
                     );
@@ -342,8 +326,7 @@ const WorkingCurrenciesSettingsSection: React.FC = () => {
                     checked={row.useLive}
                     onChange={(e) => {
                       const on = e.target.checked;
-                      const keys = rateStorageKeys(row.from, config.primary);
-                      saveBool(keys.useLive, on);
+                      persistExchangeRatePair(row.from, config.primary, { useLive: on });
                       setRateRows((prev) =>
                         prev.map((r) =>
                           r.from === row.from ? { ...r, useLive: on, live: null, error: null } : r

@@ -478,11 +478,41 @@ function inferFxColumnIndex(lines: string[][], exclude: Set<number> = new Set())
   return inferCurrencyColumnIndex(lines, exclude);
 }
 
+/** Hints profil (libellés déjà en lower-case) pour booster ACCOUNT / TYPE. */
+export type ColumnInferenceHints = {
+  knownAccountLabels?: ReadonlySet<string>;
+  knownTypeLabels?: ReadonlySet<string>;
+};
+
+const KNOWN_LABEL_MATCH_RATIO = 0.5;
+
+function columnKnownLabelMatchRatio(
+  lines: string[][],
+  col: number,
+  known: ReadonlySet<string> | undefined
+): number {
+  if (!known || known.size === 0) return 0;
+  let filled = 0;
+  let matched = 0;
+  for (const row of lines) {
+    const v = (row[col] ?? '').trim();
+    if (!v) continue;
+    filled++;
+    if (known.has(v.toLowerCase())) matched++;
+  }
+  return filled === 0 ? 0 : matched / filled;
+}
+
 /**
  * Colonne ACCOUNT : texte court, peu de valeurs distinctes (ex. « Compte courant »),
  * plutôt qu'un type d'opération (Presentment / Credit Transfer).
+ * Boost fort si les cellules matchent des comptes reconnus (nom + alias).
  */
-function inferAccountColumnIndex(lines: string[][], exclude: Set<number> = new Set()): number {
+function inferAccountColumnIndex(
+  lines: string[][],
+  exclude: Set<number> = new Set(),
+  knownAccountLabels?: ReadonlySet<string>
+): number {
   let bestIdx = -1;
   let bestScore = 0;
   const colCount = Math.max(0, ...lines.map((r) => r.length));
@@ -501,10 +531,45 @@ function inferAccountColumnIndex(lines: string[][], exclude: Set<number> = new S
         unique.add(v.toUpperCase());
       }
     }
-    if (filled === 0 || shortText / filled < 0.7) continue;
+    const matchRatio = columnKnownLabelMatchRatio(lines, c, knownAccountLabels);
+    const knownHit = matchRatio >= KNOWN_LABEL_MATCH_RATIO && filled >= 1;
+    // Sans match profil : garder le seuil « texte court » ; avec match, accepter même si shortText faible.
+    if (!knownHit && (filled === 0 || shortText / filled < 0.7)) continue;
+    if (filled === 0) continue;
     const fillRatio = columnFillRatio(lines, c);
     const uniquenessPenalty = Math.min(1, unique.size / Math.max(1, filled));
-    const score = (shortText / filled) * fillRatio * (1.15 - uniquenessPenalty);
+    const shapeScore =
+      (shortText / Math.max(1, filled)) * fillRatio * (1.15 - uniquenessPenalty);
+    // Match profil : priorité nette face à une simple heuristique texte court.
+    const score = knownHit ? 2 + matchRatio * fillRatio : shapeScore;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = c;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Colonne TYPE (catégorie) uniquement si les cellules matchent les types reconnus,
+ * et que ce n’est pas un type d’opération bancaire (Presentment / SEPA…).
+ */
+function inferTypeColumnIndex(
+  lines: string[][],
+  exclude: Set<number> = new Set(),
+  knownTypeLabels?: ReadonlySet<string>
+): number {
+  if (!knownTypeLabels || knownTypeLabels.size === 0) return -1;
+  let bestIdx = -1;
+  let bestScore = 0;
+  const colCount = Math.max(0, ...lines.map((r) => r.length));
+  for (let c = 0; c < colCount; c++) {
+    if (exclude.has(c)) continue;
+    if (columnLooksLikeBankOperationType(lines, c)) continue;
+    const matchRatio = columnKnownLabelMatchRatio(lines, c, knownTypeLabels);
+    if (matchRatio < KNOWN_LABEL_MATCH_RATIO) continue;
+    const fillRatio = columnFillRatio(lines, c);
+    const score = matchRatio * fillRatio;
     if (score > bestScore) {
       bestScore = score;
       bestIdx = c;
@@ -601,7 +666,12 @@ function amountColumnLooksSigned(lines: string[][], amountCol: number): boolean 
 export function inferColumnMapping(
   parsed: string[][],
   preUsedCols: Set<number> = new Set(),
-  options?: { amountAlreadyMapped?: boolean; amountColHint?: number }
+  options?: {
+    amountAlreadyMapped?: boolean;
+    amountColHint?: number;
+    knownAccountLabels?: ReadonlySet<string>;
+    knownTypeLabels?: ReadonlySet<string>;
+  }
 ): Map<number, number> {
   const colToStandardIdx = new Map<number, number>();
   if (parsed.length === 0) return colToStandardIdx;
@@ -632,7 +702,7 @@ export function inferColumnMapping(
     used.add(currencyCol);
   }
 
-  const accountCol = inferAccountColumnIndex(parsed, used);
+  const accountCol = inferAccountColumnIndex(parsed, used, options?.knownAccountLabels);
   if (accountCol >= 0) {
     colToStandardIdx.set(accountCol, IMPORT_HEADERS.indexOf('ACCOUNT'));
     used.add(accountCol);
@@ -658,7 +728,12 @@ export function inferColumnMapping(
     }
   }
 
-  // TYPE non auto-assigné : réservé à l'auto-catégorisation ultérieure.
+  // TYPE : seulement via match fort sur types reconnus (pas d’heuristique forme seule).
+  const typeCol = inferTypeColumnIndex(parsed, used, options?.knownTypeLabels);
+  if (typeCol >= 0) {
+    colToStandardIdx.set(typeCol, IMPORT_HEADERS.indexOf('TYPE'));
+    used.add(typeCol);
+  }
 
   return colToStandardIdx;
 }
@@ -667,12 +742,14 @@ export function inferColumnMapping(
  * Mapping colonne → champ standard :
  * 1) indices d'en-têtes si la 1re ligne est un header
  *    (TYPE seulement si ce n'est pas un type d'opération bancaire type N26) ;
- * 2) complété par inférence sur les lignes de données (sans inventer TYPE).
+ * 2) complété par inférence sur les lignes de données
+ *    (TYPE seulement via match sur types reconnus du profil).
  */
 export function inferColumnMappingFromDataLines(
   lines: string[],
   delimiter: string,
-  dataStartIndex: number
+  dataStartIndex: number,
+  hints?: ColumnInferenceHints
 ): Map<number, string> {
   const dataLines = lines
     .slice(dataStartIndex)
@@ -704,12 +781,14 @@ export function inferColumnMappingFromDataLines(
   const colToStandardIdx = inferColumnMapping(dataLines, usedCols, {
     amountAlreadyMapped: usedStandards.has('AMOUNT'),
     amountColHint,
+    knownAccountLabels: hints?.knownAccountLabels,
+    knownTypeLabels: hints?.knownTypeLabels,
   });
   colToStandardIdx.forEach((stdIdx: number, colIdx: number) => {
     if (usedCols.has(colIdx)) return;
     const name = stdIdx < IMPORT_HEADERS.length ? IMPORT_HEADERS[stdIdx] : OUTPUT_HEADERS[stdIdx];
-    // Ne jamais inventer TYPE par heuristique données — seulement via en-tête catégorie réel.
-    if (!name || name === 'INDEX' || name === 'TYPE' || usedStandards.has(name)) return;
+    // TYPE accepté uniquement s’il vient du match knownTypeLabels (pas d’heuristique forme).
+    if (!name || name === 'INDEX' || usedStandards.has(name)) return;
     colToStandardName.set(colIdx, name);
     usedStandards.add(name);
     usedCols.add(colIdx);

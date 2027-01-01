@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { GITHUB_REPO_NAME } from '@/shared/githubApp';
 import { useSidebarAppInfo } from '../../hooks/useSidebarAppInfo';
+import { useSupportModuleEnabled } from '../../hooks/useSupportModuleEnabled';
 import { useGuidedTour } from '../../guidedTour/GuidedTourContext';
 import GuidedTourMenu from '../GuidedTourMenu';
 import SettingsGearIcon from '../Common/SettingsGearIcon';
@@ -17,6 +18,18 @@ function ChartIcon({ className }: { className?: string }) {
   return (
     <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
+    </svg>
+  );
+}
+
+function HomeIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1h-2z"
+      />
     </svg>
   );
 }
@@ -49,6 +62,18 @@ function BudgetIcon({ className }: { className?: string }) {
   return (
     <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
       <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function StatementIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+      />
     </svg>
   );
 }
@@ -214,17 +239,33 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onCollapsedPreferenceToggl
   const { t } = useTranslation();
   const { appVersion, activeProfileName } = useSidebarAppInfo();
   const { active: tourActive } = useGuidedTour();
+  const supportModuleEnabled = useSupportModuleEnabled();
   const [tourMenuOpen, setTourMenuOpen] = useState(false);
 
-  const navItems = [
-    { to: '/', label: t('nav.dashboard'), icon: ChartIcon },
-    { to: '/transactions', label: t('nav.transactions'), icon: TableIcon },
-    { to: '/account-balance', label: t('nav.accountBalance'), icon: BankIcon },
-    { to: '/monthly-accounting', label: t('nav.monthlyAccounting'), icon: CalendarIcon },
-    { to: '/annual-budget', label: t('nav.annualBudget'), icon: BudgetIcon },
-    { to: '/soutien', label: t('nav.support'), icon: HeartIcon },
-    { to: '/profile', label: t('nav.profile'), icon: ProfileIcon },
-  ];
+  const navGroups = useMemo(() => {
+    type NavItem = { to: string; label: string; icon: typeof HomeIcon; accent?: boolean };
+    const accounting: NavItem[] = [
+      { to: '/analyses', label: t('nav.analyses'), icon: ChartIcon },
+      { to: '/monthly-accounting', label: t('nav.monthlyAccounting'), icon: CalendarIcon },
+      { to: '/annual-budget', label: t('nav.annualBudget'), icon: BudgetIcon },
+    ];
+    if (supportModuleEnabled) {
+      accounting.push({ to: '/soutien', label: t('nav.support'), icon: HeartIcon });
+    }
+    const groups: NavItem[][] = [
+      [
+        { to: '/profile', label: t('nav.profile'), icon: ProfileIcon },
+        { to: '/', label: t('nav.dashboard'), icon: HomeIcon, accent: true },
+      ],
+      [
+        { to: '/transactions', label: t('nav.transactions'), icon: TableIcon },
+        { to: '/account-balance', label: t('nav.accountBalance'), icon: BankIcon },
+      ],
+      accounting,
+      [{ to: '/financial-statement', label: t('nav.financialStatement'), icon: StatementIcon }],
+    ];
+    return groups;
+  }, [t, supportModuleEnabled]);
 
   return (
     <aside
@@ -253,28 +294,49 @@ const Sidebar: React.FC<SidebarProps> = ({ collapsed, onCollapsedPreferenceToggl
       {/* Liens de navigation */}
       <nav className="flex-1 py-2 overflow-y-auto" data-tour="sidebar-nav">
         <ul className={`space-y-0.5 ${collapsed ? 'flex flex-col items-center px-0' : 'px-2'}`}>
-          {navItems.map(({ to, label, icon: Icon }) => {
-            const isActive = location.pathname === to || (to !== '/' && location.pathname.startsWith(to));
-            return (
-              <li key={to} className={collapsed ? 'w-full flex justify-center' : ''}>
-                <Link
-                  to={to}
-                  data-tour={`nav-${to}`}
-                  className={`
-                    flex items-center gap-3 rounded-lg py-2 text-sm font-medium transition-colors
-                    ${collapsed ? 'justify-center px-0 w-10' : 'px-3'}
-                    ${isActive
-                      ? 'bg-gray-100 text-gray-900'
-                      : 'text-gray-600 hover:bg-gray-50 hover:text-gray-800'}
-                  `}
-                  title={collapsed ? label : undefined}
+          {navGroups.map((group, groupIndex) => (
+            <React.Fragment key={group.map((item) => item.to).join('|')}>
+              {groupIndex > 0 && (
+                <li
+                  aria-hidden="true"
+                  className={`my-1.5 ${collapsed ? 'w-6 mx-auto' : 'mx-1'}`}
                 >
-                  <Icon className="w-5 h-5 shrink-0 text-gray-500" />
-                  {!collapsed && <span className="truncate">{label}</span>}
-                </Link>
-              </li>
-            );
-          })}
+                  <div className="border-t border-gray-200" />
+                </li>
+              )}
+              {group.map(({ to, label, icon: Icon, accent }) => {
+                const isActive =
+                  location.pathname === to || (to !== '/' && location.pathname.startsWith(to));
+                const linkClass = accent
+                  ? isActive
+                    ? 'bg-gray-100 text-blue-800'
+                    : 'text-blue-700 hover:bg-gray-50 hover:text-blue-800'
+                  : isActive
+                    ? 'bg-gray-100 text-gray-900'
+                    : 'text-gray-600 hover:bg-gray-50 hover:text-gray-800';
+                const iconClass = accent
+                  ? 'text-blue-600'
+                  : 'text-gray-500';
+                return (
+                  <li key={to} className={collapsed ? 'w-full flex justify-center' : ''}>
+                    <Link
+                      to={to}
+                      data-tour={`nav-${to}`}
+                      className={`
+                        flex items-center gap-3 rounded-lg py-2 text-sm font-medium transition-colors
+                        ${collapsed ? 'justify-center px-0 w-10' : 'px-3'}
+                        ${linkClass}
+                      `}
+                      title={collapsed ? label : undefined}
+                    >
+                      <Icon className={`w-5 h-5 shrink-0 ${iconClass}`} />
+                      {!collapsed && <span className="truncate">{label}</span>}
+                    </Link>
+                  </li>
+                );
+              })}
+            </React.Fragment>
+          ))}
         </ul>
       </nav>
 

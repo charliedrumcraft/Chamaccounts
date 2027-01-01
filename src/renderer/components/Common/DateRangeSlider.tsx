@@ -152,6 +152,19 @@ const DateRangeSlider: React.FC<DateRangeSliderProps> = ({
     onChangeRef.current(new Date(t0), endOfYear(new Date(t1)));
   };
 
+  const shiftMonthRange = (deltaMonths: -1 | 1) => {
+    if (fullYearsMode || monthlyTimestamps.length === 0) return;
+    const maxIdx = monthlyTimestamps.length - 1;
+    const startIdx = dateToMonthIndex(controlledStartDate ?? minDate, monthlyTimestamps);
+    const endIdx = dateToMonthIndex(controlledEndDate ?? maxDate, monthlyTimestamps);
+    const newStartIdx = startIdx + deltaMonths;
+    const newEndIdx = endIdx + deltaMonths;
+    if (newStartIdx < 0 || newEndIdx > maxIdx || newStartIdx > newEndIdx) return;
+    const t0 = monthlyTimestamps[newStartIdx];
+    const t1 = monthlyTimestamps[newEndIdx];
+    onChangeRef.current(new Date(t0), endOfMonth(new Date(t1)));
+  };
+
   const fullYearStartIdx =
     fullYearsMode && yearlyTimestamps.length > 0
       ? dateToYearIndex(controlledStartDate ?? minDate, yearlyTimestamps)
@@ -163,6 +176,25 @@ const DateRangeSlider: React.FC<DateRangeSliderProps> = ({
   const maxYearIdx = yearlyTimestamps.length > 0 ? yearlyTimestamps.length - 1 : 0;
   const canShiftFullYearBack = fullYearsMode && fullYearStartIdx > 0;
   const canShiftFullYearForward = fullYearsMode && fullYearEndIdx < maxYearIdx;
+
+  const monthStartIdx =
+    !fullYearsMode && monthlyTimestamps.length > 0
+      ? dateToMonthIndex(controlledStartDate ?? minDate, monthlyTimestamps)
+      : 0;
+  const monthEndIdx =
+    !fullYearsMode && monthlyTimestamps.length > 0
+      ? dateToMonthIndex(controlledEndDate ?? maxDate, monthlyTimestamps)
+      : 0;
+  const maxMonthIdx = monthlyTimestamps.length > 0 ? monthlyTimestamps.length - 1 : 0;
+  const canShiftMonthBack = !fullYearsMode && monthStartIdx > 0;
+  const canShiftMonthForward = !fullYearsMode && monthEndIdx < maxMonthIdx;
+
+  const canShiftBack = fullYearsMode ? canShiftFullYearBack : canShiftMonthBack;
+  const canShiftForward = fullYearsMode ? canShiftFullYearForward : canShiftMonthForward;
+  const shiftRange = (delta: -1 | 1) => {
+    if (fullYearsMode) shiftFullYearRange(delta);
+    else shiftMonthRange(delta);
+  };
 
   useEffect(() => {
     const checkDarkMode = () => {
@@ -374,32 +406,42 @@ const DateRangeSlider: React.FC<DateRangeSliderProps> = ({
                   />
                   <span className="min-w-0">{resolvedFullYearsLabel}</span>
                 </label>
-                {fullYearsMode && (
-                  <div
-                    className="flex shrink-0 items-center gap-0.5"
-                    role="group"
-                    aria-label={t('dashboard.dateRange.shiftYearGroup')}
+                <div
+                  className="flex shrink-0 items-center gap-0.5"
+                  role="group"
+                  aria-label={
+                    fullYearsMode
+                      ? t('dashboard.dateRange.shiftYearGroup')
+                      : t('dashboard.dateRange.shiftMonthGroup')
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => shiftRange(-1)}
+                    disabled={!canShiftBack}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-300 bg-gray-50 text-base font-semibold leading-none text-gray-700 shadow-sm hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                    aria-label={
+                      fullYearsMode
+                        ? t('dashboard.dateRange.previousYear')
+                        : t('dashboard.dateRange.previousMonth')
+                    }
                   >
-                    <button
-                      type="button"
-                      onClick={() => shiftFullYearRange(-1)}
-                      disabled={!canShiftFullYearBack}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-300 bg-gray-50 text-base font-semibold leading-none text-gray-700 shadow-sm hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
-                      aria-label={t('dashboard.dateRange.previousYear')}
-                    >
-                      -
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => shiftFullYearRange(1)}
-                      disabled={!canShiftFullYearForward}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-300 bg-gray-50 text-base font-semibold leading-none text-gray-700 shadow-sm hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
-                      aria-label={t('dashboard.dateRange.nextYear')}
-                    >
-                      +
-                    </button>
-                  </div>
-                )}
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => shiftRange(1)}
+                    disabled={!canShiftForward}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-gray-300 bg-gray-50 text-base font-semibold leading-none text-gray-700 shadow-sm hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200 dark:hover:bg-gray-600"
+                    aria-label={
+                      fullYearsMode
+                        ? t('dashboard.dateRange.nextYear')
+                        : t('dashboard.dateRange.nextMonth')
+                    }
+                  >
+                    +
+                  </button>
+                </div>
               </div>
             )}
             {syncLabel != null && (

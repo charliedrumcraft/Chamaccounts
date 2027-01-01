@@ -178,7 +178,7 @@ const RecognisedDataSection: React.FC = () => {
           .map((h) => h?.replace(/^\uFEFF/, '').trim() ?? '')
           .filter((h) => h && !/^date$/i.test(h));
         const actualCodes = actualHeaders
-          .map((h) => AccountBalanceCSVService.resolveAccountHeaderToCode(h))
+          .map((h) => AccountBalanceCSVService.resolveAccountHeaderToCode(h, recognisedAccounts))
           .filter((c): c is string => Boolean(c));
         const aligned =
           expectedCodes.length === actualCodes.length &&

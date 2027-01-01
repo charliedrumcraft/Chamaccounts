@@ -15,6 +15,7 @@ import {
   displayToSupportImportDraft,
   supportImportRowSignature,
   SUPPORT_IMPORT_OUTPUT_FIELDS,
+  withRecognisedColumnHints,
   type ImportWizardModel,
   type ImportWizardParseOptions,
   type ImportWizardRawRow,
@@ -505,9 +506,9 @@ export function useSupportImportPrepWizard(options: {
     }
     setImportWizardLoading(true);
     try {
-      const parseOpts: ImportWizardParseOptions | undefined = diskImportFirstLineAsData
-        ? { firstLineAsData: true }
-        : undefined;
+      const parseOpts = withRecognisedColumnHints(
+        diskImportFirstLineAsData ? { firstLineAsData: true } : undefined
+      );
       const next = await loadSupportImportWizardModel(api, parseOpts);
       setModel(next);
       setImportColumnMappingUser({});
@@ -543,7 +544,10 @@ export function useSupportImportPrepWizard(options: {
 
   const applySupportWizardClipboardPaste = useCallback(
     (raw: string, parseOptions?: ImportWizardParseOptions) => {
-      const pasted = buildImportWizardModelFromClipboardText(raw, parseOptions);
+      const pasted = buildImportWizardModelFromClipboardText(
+        raw,
+        withRecognisedColumnHints(parseOptions)
+      );
       if (!pasted?.rows.length) {
         setImportWizardMessage(t('transactions.importPrep.pasteEmpty'));
         return;
@@ -578,8 +582,9 @@ export function useSupportImportPrepWizard(options: {
       let merged: ImportWizardModel | null = null;
       let added = 0;
       const names: string[] = [];
+      const effectiveOpts = withRecognisedColumnHints(parseOptions);
       for (const f of files) {
-        const part = buildImportWizardModelFromFileContent(f.content, f.name, parseOptions);
+        const part = buildImportWizardModelFromFileContent(f.content, f.name, effectiveOpts);
         if (!part?.rows.length) continue;
         merged = merged ? mergeImportWizardModels(merged, part) : part;
         added += part.rows.length;
